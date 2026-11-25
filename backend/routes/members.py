@@ -20,6 +20,7 @@ from schemas.user_schema import (
     UserRead,
 )
 from services.email_service import send_invitation_email
+from database.redis import store_invitation_token
 from services.member_service import member_service
 
 router = APIRouter()
@@ -95,8 +96,9 @@ async def invite_member(
     }
     new_user = await user_dao.create_user(db, user_payload)
 
-    # Create signed invitation token for the new user (valid 3 days)
+    # Create signed invitation token for the new user (valid 3 days = 259200 seconds)
     invitation_token = create_invitation_token({"sub": str(new_user.id), "email": new_user.email})
+    await store_invitation_token(email=new_user.email, token=invitation_token, expires_in_seconds=259200)
     frontend_base = get_frontend_base_url(request)
     signup_url = f"{frontend_base}/signup?email={new_user.email}&token={invitation_token}"
 

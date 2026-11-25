@@ -150,7 +150,7 @@ class AuthService:
         if not user:
             raise EntityNotFoundException(entity_name="User", identifier=email)
 
-        # If a token was provided, verify it matches
+        # Verify invitation token cryptographically and via Redis
         if token:
             try:
                 payload = decode_token(token)
@@ -163,12 +163,20 @@ class AuthService:
                     raise e
                 raise UnauthorizedException(detail="Invalid or expired invitation link.")
 
+            # Validate against Redis stored token (if stored) to ensure single-use
+            from database.redis import get_invitation_token, revoke_invitation_token
+            cached_token = await get_invitation_token(email.strip().lower())
+            if cached_token and cached_token != token:
+                raise UnauthorizedException(detail="This invitation token is invalid or has already been used.")
+
         new_hashed = hash_password(new_password)
         updated_user = await user_dao.update_password(
             db=db, user=user, new_hashed_password=new_hashed
         )
 
-        from database.redis import revoke_all_user_refresh_tokens
+        # Single-use revocation: remove invite token and all old sessions from Redis
+        from database.redis import revoke_all_user_refresh_tokens, revoke_invitation_token
+        await revoke_invitation_token(email.strip().lower())
         await revoke_all_user_refresh_tokens(str(user.id))
 
         return UserSummary.model_validate(updated_user)

@@ -231,3 +231,46 @@ async def invalidate_dashboard_cache(project_id: Optional[str] = None) -> None:
         logger.info("Invalidated %d Redis dashboard/analytics cache keys.", deleted_count)
     except Exception as exc:
         logger.warning("Failed to invalidate dashboard cache in Redis: %s", exc)
+
+
+async def store_invitation_token(email: str, token: str, expires_in_seconds: int = 259200) -> None:
+    """
+    Store an invited member's signup token in Redis with TTL (default 3 days = 259200s).
+    Enables instant validation, single-use enforcement, and token revocation.
+    """
+    try:
+        redis = get_redis_client()
+        clean_email = email.strip().lower()
+        key = f"invite_token:{clean_email}"
+        await redis.set(key, token, ex=expires_in_seconds)
+        logger.info("Stored invitation token in Redis for email: %s", clean_email)
+    except Exception as exc:
+        logger.warning("Failed to store invitation token in Redis for %s: %s", email, exc)
+
+
+async def get_invitation_token(email: str) -> Optional[str]:
+    """Retrieve the stored invitation token for an email from Redis."""
+    try:
+        redis = get_redis_client()
+        clean_email = email.strip().lower()
+        key = f"invite_token:{clean_email}"
+        return await redis.get(key)
+    except Exception as exc:
+        logger.warning("Failed to retrieve invitation token from Redis for %s: %s", email, exc)
+        return None
+
+
+async def revoke_invitation_token(email: str) -> bool:
+    """
+    Delete invitation token from Redis upon successful signup (ensures single-use).
+    """
+    try:
+        redis = get_redis_client()
+        clean_email = email.strip().lower()
+        key = f"invite_token:{clean_email}"
+        await redis.delete(key)
+        logger.info("Revoked invitation token from Redis for email: %s", clean_email)
+        return True
+    except Exception as exc:
+        logger.warning("Failed to revoke invitation token in Redis for %s: %s", email, exc)
+        return False
