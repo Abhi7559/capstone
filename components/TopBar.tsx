@@ -29,6 +29,8 @@ export function TopBar({
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] =
     useState(false);
+  const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
   const { data: projects } = useProjects();
@@ -76,6 +78,7 @@ export function TopBar({
   };
 
   const handleLogout = async () => {
+    setIsLoggingOut(true);
     try {
       await fetch(apiEndpoint("/auth/logout"), {
         method: "POST",
@@ -90,6 +93,8 @@ export function TopBar({
     } catch {
       // Ignored
     }
+    setIsLoggingOut(false);
+    setIsLogoutConfirmOpen(false);
     router.push("/login");
   };
 
@@ -256,7 +261,7 @@ export function TopBar({
                   type="button"
                   onClick={() => {
                     setShowProfileMenu(false);
-                    handleLogout();
+                    setIsLogoutConfirmOpen(true);
                   }}
                   className="w-full flex items-center px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
                 >
@@ -430,6 +435,68 @@ export function TopBar({
         isOpen={isChangePasswordModalOpen}
         onClose={() => setIsChangePasswordModalOpen(false)}
       />
+
+      {isLogoutConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="logout-confirm-title"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl border border-gray-100 space-y-4">
+            <div className="flex items-center space-x-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600 border border-red-200">
+                <svg
+                  className="w-5 h-5"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"
+                  />
+                </svg>
+              </div>
+              <div>
+                <h3
+                  id="logout-confirm-title"
+                  className="text-base font-bold text-gray-900"
+                >
+                  Confirm Logout
+                </h3>
+                <p className="text-xs text-gray-500">
+                  You will need to sign in again to access your workspace.
+                </p>
+              </div>
+            </div>
+            <p className="text-xs text-gray-600 leading-relaxed">
+              Are you sure you want to log out?
+            </p>
+            <div className="flex justify-end space-x-3 pt-2 border-t border-gray-100">
+              <button
+                type="button"
+                onClick={() => setIsLogoutConfirmOpen(false)}
+                disabled={isLoggingOut}
+                className="rounded-xl border border-gray-300 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={isLoggingOut}
+                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 transition shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                {isLoggingOut ? "Logging out..." : "Logout"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

@@ -46,6 +46,22 @@ def generate_slug(name: str) -> str:
     return slug or "column"
 
 
+def _is_completed_col(col: Dict[str, Any]) -> bool:
+    slug = str(col.get("slug") or col.get("status") or "").strip().lower()
+    name = str(col.get("name") or col.get("label") or "").strip().lower()
+    return slug in ("done", "completed") or name == "completed"
+
+
+def _ensure_completed_last(cols: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep the Completed ('done') column as the final column and re-index order."""
+    non_completed = [c for c in cols if not _is_completed_col(c)]
+    completed = [c for c in cols if _is_completed_col(c)]
+    ordered = non_completed + completed
+    for idx, col in enumerate(ordered):
+        col["order"] = idx
+    return ordered
+
+
 class ColumnService:
     async def get_project_columns(
         self, db: AsyncSession, project_id: uuid.UUID, current_user: User
@@ -80,7 +96,8 @@ class ColumnService:
         for col in cols:
             col["project_id"] = str(project_id)
 
-        return sorted(cols, key=lambda c: c.get("order", 0))
+        sorted_cols = sorted(cols, key=lambda c: c.get("order", 0))
+        return _ensure_completed_last(sorted_cols)
 
     async def create_column(
         self,
@@ -122,9 +139,15 @@ class ColumnService:
             "color": payload.color or "bg-purple-50 border-purple-200 text-purple-800",
         }
         cols.append(new_col)
-        project.kanban_columns = cols
+        ordered_cols = _ensure_completed_last(cols)
+        project.kanban_columns = ordered_cols
         flag_modified(project, "kanban_columns")
         await db.commit()
+
+        # Invalidate analytics and dashboard cache so new column shows up in analytics
+        from database.redis import invalidate_dashboard_cache
+        await invalidate_dashboard_cache(str(project_id))
+
         return new_col
 
     async def delete_column(
@@ -174,6 +197,10 @@ class ColumnService:
         flag_modified(project, "kanban_columns")
         await db.commit()
 
+        # Invalidate analytics and dashboard cache
+        from database.redis import invalidate_dashboard_cache
+        await invalidate_dashboard_cache(str(project_id))
+
     async def reorder_columns(
         self,
         db: AsyncSession,
@@ -198,13 +225,13 @@ class ColumnService:
         # Include any columns that were omitted
         for c in cols:
             if str(c["id"]) not in column_ids and c not in new_cols:
-                c["order"] = len(new_cols)
                 new_cols.append(c)
 
-        project.kanban_columns = new_cols
+        ordered_cols = _ensure_completed_last(new_cols)
+        project.kanban_columns = ordered_cols
         flag_modified(project, "kanban_columns")
         await db.commit()
-        return new_cols
+        return ordered_cols
 
 
 column_service = ColumnService()

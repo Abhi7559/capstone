@@ -50,6 +50,7 @@ export default function SignupPage() {
     try {
       // First try directly calling the FastAPI backend via apiEndpoint
       let res: Response | null = null;
+      let directNetworkError = false;
       try {
         res = await fetch(apiEndpoint("/auth/signup"), {
           method: "POST",
@@ -62,11 +63,11 @@ export default function SignupPage() {
           }),
         });
       } catch {
-        // Direct call failed (network / CORS / bad domain)
+        directNetworkError = true;
       }
 
-      // Fallback to local next route if backend direct call failed
-      if (!res || !res.ok) {
+      // Fallback to local next route only if backend was unreachable or errored with 5xx
+      if (directNetworkError || !res || res.status >= 500) {
         res = await fetch("/api/auth/signup", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

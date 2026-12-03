@@ -1,7 +1,7 @@
 """Focused unit tests for TaskService business logic (Day 4 Step 3)."""
 
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,7 +92,8 @@ async def test_create_task_with_valid_member_assignee(db_session: AsyncSession, 
         priority=TaskPriority.HIGH,
         status=TaskStatus.TODO,
         assigneeId=ctx["member"].id,
-        dueDate=date(2026, 11, 20),
+        startDate=date.today(),
+        dueDate=date.today() + timedelta(days=5),
         tags=["backend"],
     )
 
@@ -117,7 +118,8 @@ async def test_create_task_with_invalid_assignee_raises_validation_exception(
         priority=TaskPriority.MEDIUM,
         status=TaskStatus.TODO,
         assigneeId=ctx["non_member"].id,
-        dueDate=date(2026, 11, 20),
+        startDate=date.today(),
+        dueDate=date.today() + timedelta(days=5),
     )
 
     with pytest.raises(ValidationException) as exc:
@@ -134,7 +136,8 @@ async def test_update_task_with_valid_assignee(db_session: AsyncSession, service
         projectId=ctx["project"].id,
         title="Task to Assign",
         description="Desc",
-        dueDate=date(2026, 11, 20),
+        startDate=date.today(),
+        dueDate=date.today() + timedelta(days=5),
     )
     created = await task_service.create_task(db_session, task_in, ctx["admin"])
 
@@ -156,7 +159,8 @@ async def test_update_task_with_invalid_assignee_fails(db_session: AsyncSession,
         projectId=ctx["project"].id,
         title="Task to Reassign",
         description="Desc",
-        dueDate=date(2026, 11, 20),
+        startDate=date.today(),
+        dueDate=date.today() + timedelta(days=5),
     )
     created = await task_service.create_task(db_session, task_in, ctx["admin"])
 
@@ -178,7 +182,8 @@ async def test_status_change_records_activity_and_invalidates_cache(
         description="Desc",
         status=TaskStatus.TODO,
         assigneeId=ctx["member"].id,
-        dueDate=date(2026, 11, 20),
+        startDate=date.today(),
+        dueDate=date.today() + timedelta(days=5),
     )
     created = await task_service.create_task(db_session, task_in, ctx["admin"])
 
@@ -214,7 +219,8 @@ async def test_no_activity_recorded_when_status_unchanged(
         title="No Duplicate Activity",
         description="Desc",
         status=TaskStatus.TODO,
-        dueDate=date(2026, 11, 20),
+        startDate=date.today(),
+        dueDate=date.today() + timedelta(days=5),
     )
     created = await task_service.create_task(db_session, task_in, ctx["admin"])
 
@@ -264,7 +270,8 @@ async def test_delete_task_admin_only_and_triggers_cache_invalidation(
         projectId=ctx["project"].id,
         title="Task to Delete",
         description="Desc",
-        dueDate=date(2026, 11, 20),
+        startDate=date.today(),
+        dueDate=date.today() + timedelta(days=5),
     )
     created = await task_service.create_task(db_session, task_in, ctx["admin"])
 
@@ -277,3 +284,146 @@ async def test_delete_task_admin_only_and_triggers_cache_invalidation(
         deleted = await task_service.delete_task(db_session, created.id, ctx["admin"])
         assert deleted is True
         mock_cache.assert_awaited_once_with(str(ctx["project"].id))
+
+
+@pytest.mark.asyncio
+async def test_create_task_persists_start_date(
+    db_session: AsyncSession, service_context
+):
+    """Creating a task persists start_date and due_date cleanly."""
+    ctx = service_context
+    start = date.today() + timedelta(days=1)
+    due = date.today() + timedelta(days=6)
+    task_in = TaskCreate(
+        projectId=ctx["project"].id,
+        title="Task With Start Date",
+        description="Verify startDate persistence",
+        assigneeId=ctx["member"].id,
+        startDate=start,
+        dueDate=due,
+    )
+    created = await task_service.create_task(db_session, task_in, ctx["admin"])
+    assert created.start_date == start
+    assert created.due_date == due
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_past_start_date(
+    db_session: AsyncSession, service_context
+):
+    """Creating a task with startDate in the past raises ValidationException."""
+    ctx = service_context
+    task_in = TaskCreate(
+        projectId=ctx["project"].id,
+        title="Past Start Task",
+        description="Should fail",
+        startDate=date.today() - timedelta(days=1),
+        dueDate=date.today() + timedelta(days=3),
+    )
+    with pytest.raises(ValidationException, match="Start date cannot be in the past"):
+        await task_service.create_task(db_session, task_in, ctx["admin"])
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_past_due_date(
+    db_session: AsyncSession, service_context
+):
+    """Creating a task with dueDate in the past raises ValidationException."""
+    ctx = service_context
+    task_in = TaskCreate(
+        projectId=ctx["project"].id,
+        title="Past Due Task",
+        description="Should fail",
+        dueDate=date.today() - timedelta(days=2),
+    )
+    with pytest.raises(ValidationException, match="Due date cannot be in the past"):
+        await task_service.create_task(db_session, task_in, ctx["admin"])
+
+
+@pytest.mark.asyncio
+async def test_update_task_rejects_modified_past_due_date(
+    db_session: AsyncSession, service_context
+):
+    """Updating dueDate to a past date raises ValidationException."""
+    ctx = service_context
+    task_in = TaskCreate(
+        projectId=ctx["project"].id,
+        title="Task To Update Past Due",
+        description="Desc",
+        startDate=date.today(),
+        dueDate=date.today() + timedelta(days=4),
+    )
+    created = await task_service.create_task(db_session, task_in, ctx["admin"])
+
+    with pytest.raises(ValidationException, match="Due date cannot be in the past"):
+        await task_service.update_task(
+            db_session,
+            created.id,
+            TaskUpdate(dueDate=date.today() - timedelta(days=1)),
+            ctx["admin"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_due_date_exceeding_project_due_date(
+    db_session: AsyncSession, service_context
+):
+    """Creating a task with dueDate after project due_date raises ValidationException."""
+    ctx = service_context
+    bounded_project = await project_dao.create(
+        db_session,
+        project_data={
+            "name": "Bounded Project",
+            "description": "Project with strict due date",
+            "status": "active",
+            "start_date": date.today(),
+            "due_date": date.today() + timedelta(days=3),
+        },
+        member_ids=[ctx["member"].id],
+    )
+    task_in = TaskCreate(
+        projectId=bounded_project.id,
+        title="Overdue Against Project",
+        description="Should fail",
+        startDate=date.today(),
+        dueDate=date.today() + timedelta(days=5),
+    )
+    with pytest.raises(ValidationException, match="project due date"):
+        await task_service.create_task(db_session, task_in, ctx["admin"])
+
+
+@pytest.mark.asyncio
+async def test_update_task_rejects_due_date_exceeding_project_due_date(
+    db_session: AsyncSession, service_context
+):
+    """Updating a task dueDate past the project due_date raises ValidationException."""
+    ctx = service_context
+    bounded_project = await project_dao.create(
+        db_session,
+        project_data={
+            "name": "Bounded Update Project",
+            "description": "Project with strict due date",
+            "status": "active",
+            "start_date": date.today(),
+            "due_date": date.today() + timedelta(days=4),
+        },
+        member_ids=[ctx["member"].id],
+    )
+    created = await task_service.create_task(
+        db_session,
+        TaskCreate(
+            projectId=bounded_project.id,
+            title="Initial Bounded Task",
+            description="Desc",
+            startDate=date.today(),
+            dueDate=date.today() + timedelta(days=2),
+        ),
+        ctx["admin"],
+    )
+    with pytest.raises(ValidationException, match="project due date"):
+        await task_service.update_task(
+            db_session,
+            created.id,
+            TaskUpdate(dueDate=date.today() + timedelta(days=6)),
+            ctx["admin"],
+        )

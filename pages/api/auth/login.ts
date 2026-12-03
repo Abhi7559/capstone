@@ -97,7 +97,9 @@ export default async function handler(
         const errData = await backendRes.json().catch(() => ({}));
         const explicitMsg =
           errData.detail ||
-          (errData.message && errData.message !== "Unauthorized" ? errData.message : null) ||
+          (errData.message && errData.message !== "Unauthorized"
+            ? errData.message
+            : null) ||
           "Invalid email or password. Please check your credentials.";
         return res.status(400).json({ message: explicitMsg });
       }

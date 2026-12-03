@@ -11,7 +11,8 @@ export function HtmxKpiFragment({ onSwitchToReact }: HtmxKpiFragmentProps) {
 
   useEffect(() => {
     // When HTMX loads or component mounts, instruct HTMX to process the container
-    const htmx = (typeof window !== "undefined" && (window as any).htmx) || null;
+    const htmx =
+      (typeof window !== "undefined" && (window as any).htmx) || null;
     if (htmx && containerRef.current) {
       htmx.process(containerRef.current);
     }

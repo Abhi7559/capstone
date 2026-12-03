@@ -50,6 +50,7 @@ export default async function handler(
         if (localUser) {
           userRepository.update(localUser.id, {
             password: newPassword,
+            status: "active",
             requiresPasswordChange: false,
           });
         } else {
@@ -59,10 +60,17 @@ export default async function handler(
             name: data.user?.name || normalizedEmail.split("@")[0],
             role: (data.user?.role as "admin" | "member") || "member",
             password: newPassword,
+            status: "active",
             requiresPasswordChange: false,
           });
         }
         return res.status(200).json(data.user);
+      } else if (backendRes.status < 500) {
+        const errData = await backendRes.json().catch(() => ({}));
+        return res.status(backendRes.status).json({
+          message:
+            errData.detail || errData.message || "Failed to activate account",
+        });
       }
     } catch {
       // Fallback to local user repository
@@ -84,6 +92,7 @@ export default async function handler(
 
     const updated = userRepository.update(userMatch.id, {
       password: newPassword,
+      status: "active",
       requiresPasswordChange: false,
     });
 

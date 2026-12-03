@@ -8,6 +8,7 @@ import {
   multiStepProjectSchema,
 } from "@/schemas/project.schema";
 import type { Project, ProjectStatus } from "@/types/project";
+import { isMemberActive } from "@/utils/memberUtils";
 import { formatProjectStatusLabel } from "@/utils/projectUtils";
 
 interface MultiStepProjectModalProps {
@@ -20,7 +21,7 @@ interface MultiStepProjectModalProps {
 const STEP_FIELDS: Record<number, (keyof MultiStepProjectInput)[]> = {
   1: ["name", "description", "category"],
   2: ["memberIds", "startDate", "endDate"],
-  3: ["priority", "projectState"],
+  3: ["priority", "projectState", "budget"],
 };
 
 export function MultiStepProjectModal({
@@ -622,11 +623,15 @@ export function MultiStepProjectModal({
                           const isSelected = formValues.memberIds?.includes(
                             member.id,
                           );
+                          const active = isMemberActive(member);
+                          const isDisabled = !active && !isSelected;
                           return (
                             <button
                               key={member.id}
                               type="button"
+                              disabled={isDisabled}
                               onClick={() => {
+                                if (isDisabled) return;
                                 const currentSelected =
                                   formValues.memberIds || [];
                                 const updated = isSelected
@@ -638,16 +643,24 @@ export function MultiStepProjectModal({
                                   shouldValidate: true,
                                 });
                               }}
+                              title={
+                                isDisabled
+                                  ? "Inactive member cannot be added until they set their password"
+                                  : undefined
+                              }
                               className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-xs text-left transition ${
-                                isSelected
-                                  ? "bg-blue-50 text-blue-900 font-semibold"
-                                  : "text-gray-700 hover:bg-gray-100"
+                                isDisabled
+                                  ? "opacity-55 cursor-not-allowed bg-gray-50 text-gray-400"
+                                  : isSelected
+                                    ? "bg-blue-50 text-blue-900 font-semibold"
+                                    : "text-gray-700 hover:bg-gray-100"
                               }`}
                             >
                               <div className="flex items-center space-x-3">
                                 <input
                                   type="checkbox"
                                   checked={Boolean(isSelected)}
+                                  disabled={isDisabled}
                                   onChange={() => {}}
                                   className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 pointer-events-none"
                                 />
@@ -663,9 +676,16 @@ export function MultiStepProjectModal({
                                   </span>
                                 </div>
                               </div>
-                              <span className="text-[10px] font-semibold text-gray-500 capitalize bg-gray-100 px-2 py-0.5 rounded">
-                                {member.role}
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {!active && (
+                                  <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                                    Inactive
+                                  </span>
+                                )}
+                                <span className="text-[10px] font-semibold text-gray-500 capitalize bg-gray-100 px-2 py-0.5 rounded">
+                                  {member.role}
+                                </span>
+                              </div>
                             </button>
                           );
                         })
@@ -804,11 +824,36 @@ export function MultiStepProjectModal({
                   <input
                     id="estInput"
                     type="number"
-                    min="0"
+                    min={0}
+                    step="1"
                     placeholder="e.g. 50"
-                    className="w-full rounded-lg border border-gray-300 h-10 px-3.5 text-xs text-gray-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                    {...register("budget")}
+                    onKeyDown={(e) => {
+                      if (["-", "+", "e", "E"].includes(e.key)) {
+                        e.preventDefault();
+                      }
+                    }}
+                    className={`w-full rounded-lg border h-10 px-3.5 text-xs text-gray-900 outline-none focus:ring-2 ${
+                      errors.budget
+                        ? "border-red-500 focus:ring-red-200"
+                        : "border-gray-300 focus:border-blue-500 focus:ring-blue-100"
+                    }`}
+                    {...register("budget", {
+                      onChange: (e) => {
+                        const val = e.target.value;
+                        if (val.startsWith("-")) {
+                          const sanitized = val.replace(/-/g, "");
+                          setValue("budget", sanitized, {
+                            shouldValidate: true,
+                          });
+                        }
+                      },
+                    })}
                   />
+                  {errors.budget && (
+                    <p className="text-[11px] text-red-600 font-medium">
+                      {errors.budget.message}
+                    </p>
+                  )}
                 </div>
               </div>
             )}

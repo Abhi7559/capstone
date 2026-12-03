@@ -2,7 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useAuthStore } from "@/store/useAuthStore";
 import type { InviteMemberInput, User } from "@/types/auth";
-import { apiEndpoint, extractErrorMessage, getAuthHeaders } from "@/utils/apiConfig";
+import {
+  apiEndpoint,
+  extractErrorMessage,
+  getAuthHeaders,
+} from "@/utils/apiConfig";
 
 async function fetchMembers(
   currentUserRole?: string,
@@ -19,7 +23,9 @@ async function fetchMembers(
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(err, "Failed to fetch members from server"));
+    throw new Error(
+      extractErrorMessage(err, "Failed to fetch members from server"),
+    );
   }
 
   const data = await response.json();
@@ -122,7 +128,9 @@ async function deleteMemberRequest(
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(err, "Failed to delete member on server"));
+    throw new Error(
+      extractErrorMessage(err, "Failed to delete member on server"),
+    );
   }
 
   return response

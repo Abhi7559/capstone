@@ -89,3 +89,12 @@ EntityNotFoundError = EntityNotFoundException
 ConflictError = DuplicateEntityException
 ConflictException = DuplicateEntityException
 
+
+class InfrastructureException(Exception):
+    """Base exception for all system and infrastructure service failures."""
+    pass
+
+
+class SecretsManagerError(InfrastructureException):
+    """Exception raised when AWS Secrets Manager retrieval or validation fails."""
+    pass

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -37,9 +37,19 @@ export default function AnalyticsPage() {
   // Filter out any "Unassigned" entry if count is 0 or if all tasks are assigned
   const filteredTasksByAssignee = useMemo(() => {
     return (tasksByAssignee || []).filter(
-      (item) => item.name?.toLowerCase() !== "unassigned" || item.tasksCount > 0
+      (item) =>
+        (item.fullName || item.name)?.toLowerCase() !== "unassigned" ||
+        item.tasksCount > 0,
     );
   }, [tasksByAssignee]);
+
+  const assigneeLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of filteredTasksByAssignee) {
+      map.set(item.chartKey, item.fullName || item.name);
+    }
+    return map;
+  }, [filteredTasksByAssignee]);
 
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
@@ -198,18 +208,44 @@ export default function AnalyticsPage() {
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={filteredTasksByAssignee}>
                         <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                        <XAxis dataKey="name" tick={{ fontSize: 12 }} />
+                        <XAxis
+                          dataKey="chartKey"
+                          tickFormatter={(key) =>
+                            assigneeLabelMap.get(String(key)) ?? String(key)
+                          }
+                          tick={{ fontSize: 12 }}
+                        />
                         <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
                         <Tooltip
                           cursor={false}
-                          contentStyle={{
-                            backgroundColor: "#ffffff",
-                            borderColor: "#e5e7eb",
-                            borderRadius: "12px",
-                            boxShadow:
-                              "0 10px 25px -5px rgba(0, 0, 0, 0.15), 0 8px 10px -6px rgba(0, 0, 0, 0.1)",
-                            fontSize: "12px",
-                            padding: "10px 14px",
+                          content={({ active, payload }) => {
+                            if (!active || !payload || payload.length === 0) {
+                              return null;
+                            }
+                            const entry = payload[0]?.payload as
+                              | {
+                                  name?: string;
+                                  fullName?: string;
+                                  email?: string;
+                                  tasksCount?: number;
+                                }
+                              | undefined;
+                            if (!entry) return null;
+                            return (
+                              <div className="rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-xs shadow-lg">
+                                <p className="font-semibold text-gray-900">
+                                  {entry.fullName || entry.name}
+                                </p>
+                                {entry.email && (
+                                  <p className="text-[11px] text-gray-400">
+                                    {entry.email}
+                                  </p>
+                                )}
+                                <p className="mt-1 font-medium text-blue-600">
+                                  Assigned Tasks : {entry.tasksCount ?? 0}
+                                </p>
+                              </div>
+                            );
                           }}
                         />
                         <Bar

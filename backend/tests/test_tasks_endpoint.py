@@ -1,5 +1,5 @@
 import uuid
-from datetime import date
+from datetime import date, timedelta
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,8 +55,8 @@ async def setup_post_task_context(db_session: AsyncSession):
             "name": "Tasks Test Project",
             "description": "Project for testing task creation",
             "status": "active",
-            "start_date": date(2026, 11, 1),
-            "due_date": date(2026, 11, 30),
+            "start_date": date.today(),
+            "due_date": date.today() + timedelta(days=30),
         },
         member_ids=[member.id],
     )
@@ -90,7 +90,8 @@ async def test_create_task_success_201(
         "priority": "high",
         "status": "todo",
         "assigneeId": str(ctx["member"].id),
-        "dueDate": "2026-11-20",
+        "startDate": date.today().isoformat(),
+        "dueDate": (date.today() + timedelta(days=5)).isoformat(),
         "tags": ["backend", "api"],
     }
 
@@ -103,7 +104,7 @@ async def test_create_task_success_201(
     assert data["assigneeId"] == str(ctx["member"].id)
     assert data["priority"] == "high"
     assert data["status"] == "todo"
-    assert data["dueDate"] == "2026-11-20"
+    assert data["dueDate"] == (date.today() + timedelta(days=5)).isoformat()
     assert data["tags"] == ["backend", "api"]
     assert "id" in data
     assert "createdAt" in data
@@ -125,7 +126,8 @@ async def test_create_task_assignee_not_in_project_returns_400(
         "priority": "medium",
         "status": "todo",
         "assigneeId": str(ctx["outsider"].id),
-        "dueDate": "2026-11-20",
+        "startDate": date.today().isoformat(),
+        "dueDate": (date.today() + timedelta(days=5)).isoformat(),
     }
 
     response = await client.post(BASE_TASKS_URL, json=payload, headers=headers)
@@ -191,7 +193,8 @@ async def test_get_task_by_id_success(
         "description": "Testing single task retrieval",
         "priority": "low",
         "status": "todo",
-        "dueDate": "2026-11-25",
+        "startDate": date.today().isoformat(),
+        "dueDate": (date.today() + timedelta(days=7)).isoformat(),
     }
     create_resp = await client.post(BASE_TASKS_URL, json=payload, headers=headers)
     assert create_resp.status_code == 201
@@ -237,7 +240,8 @@ async def test_patch_task_status_success(
         "description": "Original description",
         "priority": "low",
         "status": "todo",
-        "dueDate": "2026-11-25",
+        "startDate": date.today().isoformat(),
+        "dueDate": (date.today() + timedelta(days=7)).isoformat(),
     }
     create_resp = await client.post(BASE_TASKS_URL, json=payload, headers=headers)
     task_id = create_resp.json()["id"]
@@ -271,7 +275,8 @@ async def test_patch_task_invalid_assignee_returns_400(
         "description": "Desc",
         "priority": "low",
         "status": "todo",
-        "dueDate": "2026-11-25",
+        "startDate": date.today().isoformat(),
+        "dueDate": (date.today() + timedelta(days=7)).isoformat(),
     }
     create_resp = await client.post(BASE_TASKS_URL, json=payload, headers=headers)
     task_id = create_resp.json()["id"]
@@ -301,7 +306,8 @@ async def test_delete_task_admin_success(
         "description": "Will be deleted",
         "priority": "low",
         "status": "todo",
-        "dueDate": "2026-11-25",
+        "startDate": date.today().isoformat(),
+        "dueDate": (date.today() + timedelta(days=7)).isoformat(),
     }
     create_resp = await client.post(BASE_TASKS_URL, json=payload, headers=headers)
     task_id = create_resp.json()["id"]
@@ -335,7 +341,8 @@ async def test_delete_task_member_forbidden(
         "description": "Desc",
         "priority": "low",
         "status": "todo",
-        "dueDate": "2026-11-25",
+        "startDate": date.today().isoformat(),
+        "dueDate": (date.today() + timedelta(days=7)).isoformat(),
     }
     create_resp = await client.post(BASE_TASKS_URL, json=payload, headers=admin_headers)
     task_id = create_resp.json()["id"]
@@ -344,3 +351,140 @@ async def test_delete_task_member_forbidden(
     del_resp = await client.delete(f"{BASE_TASKS_URL}/{task_id}", headers=member_headers)
     assert del_resp.status_code == 403
     assert "Only Admins can delete tasks" in del_resp.text
+
+
+@pytest.mark.asyncio
+async def test_create_task_past_due_date_returns_400(
+    client: AsyncClient, setup_post_task_context
+):
+    """POST /tasks with dueDate in the past returns 400 Bad Request."""
+    ctx = setup_post_task_context
+    payload = {
+        "projectId": str(ctx["project"].id),
+        "title": "Past Due Endpoint Task",
+        "description": "Should reject past dueDate",
+        "dueDate": (date.today() - timedelta(days=1)).isoformat(),
+    }
+    headers = {"Authorization": f"Bearer {ctx['admin_token']}"}
+    resp = await client.post(
+        BASE_TASKS_URL, json=payload, headers=headers
+    )
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_create_task_past_start_date_returns_400(
+    client: AsyncClient, setup_post_task_context
+):
+    """POST /tasks with startDate in the past returns 400 Bad Request."""
+    ctx = setup_post_task_context
+    payload = {
+        "projectId": str(ctx["project"].id),
+        "title": "Past Start Endpoint Task",
+        "description": "Should reject past startDate",
+        "startDate": (date.today() - timedelta(days=2)).isoformat(),
+        "dueDate": (date.today() + timedelta(days=3)).isoformat(),
+    }
+    headers = {"Authorization": f"Bearer {ctx['admin_token']}"}
+    resp = await client.post(
+        BASE_TASKS_URL, json=payload, headers=headers
+    )
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_create_task_due_before_start_returns_422(
+    client: AsyncClient, setup_post_task_context
+):
+    """POST /tasks with dueDate before startDate returns 422 validation error."""
+    ctx = setup_post_task_context
+    payload = {
+        "projectId": str(ctx["project"].id),
+        "title": "Reversed Dates Task",
+        "description": "Should reject due before start",
+        "startDate": (date.today() + timedelta(days=5)).isoformat(),
+        "dueDate": (date.today() + timedelta(days=2)).isoformat(),
+    }
+    headers = {"Authorization": f"Bearer {ctx['admin_token']}"}
+    resp = await client.post(
+        BASE_TASKS_URL, json=payload, headers=headers
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_create_task_exceeding_project_due_date_returns_400(
+    client: AsyncClient, setup_post_task_context
+):
+    """POST /tasks with dueDate after the project's dueDate returns 400 Bad Request."""
+    ctx = setup_post_task_context
+    project_due = ctx["project"].due_date
+    payload = {
+        "projectId": str(ctx["project"].id),
+        "title": "Exceeds Project Due Date",
+        "description": "Should reject task due after project due",
+        "startDate": date.today().isoformat(),
+        "dueDate": (project_due + timedelta(days=1)).isoformat(),
+    }
+    headers = {"Authorization": f"Bearer {ctx['admin_token']}"}
+    resp = await client.post(BASE_TASKS_URL, json=payload, headers=headers)
+    assert resp.status_code == 400
+    assert "project due date" in resp.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_create_task_start_exceeding_project_due_date_returns_400(
+    client: AsyncClient, setup_post_task_context
+):
+    """POST /tasks with startDate after the project's dueDate returns 400 Bad Request."""
+    ctx = setup_post_task_context
+    project_due = ctx["project"].due_date
+    payload = {
+        "projectId": str(ctx["project"].id),
+        "title": "Start Exceeds Project Due Date",
+        "description": "Should reject task start after project due",
+        "startDate": (project_due + timedelta(days=1)).isoformat(),
+        "dueDate": (project_due + timedelta(days=2)).isoformat(),
+    }
+    headers = {"Authorization": f"Bearer {ctx['admin_token']}"}
+    resp = await client.post(BASE_TASKS_URL, json=payload, headers=headers)
+    assert resp.status_code == 400
+    assert "project due date" in resp.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_create_task_too_many_tags_returns_422(
+    client: AsyncClient, setup_post_task_context
+):
+    """POST /tasks with >10 tags returns 422 validation error."""
+    ctx = setup_post_task_context
+    payload = {
+        "projectId": str(ctx["project"].id),
+        "title": "Excess Tags Task",
+        "description": "Should reject >10 tags",
+        "startDate": date.today().isoformat(),
+        "dueDate": (date.today() + timedelta(days=3)).isoformat(),
+        "tags": [f"tag-{i}" for i in range(11)],
+    }
+    headers = {"Authorization": f"Bearer {ctx['admin_token']}"}
+    resp = await client.post(BASE_TASKS_URL, json=payload, headers=headers)
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_create_task_tag_too_long_returns_422(
+    client: AsyncClient, setup_post_task_context
+):
+    """POST /tasks with a tag exceeding 15 characters returns 422 validation error."""
+    ctx = setup_post_task_context
+    payload = {
+        "projectId": str(ctx["project"].id),
+        "title": "Long Tag Task",
+        "description": "Should reject >15 char tag",
+        "startDate": date.today().isoformat(),
+        "dueDate": (date.today() + timedelta(days=3)).isoformat(),
+        "tags": ["b" * 16],
+    }
+    headers = {"Authorization": f"Bearer {ctx['admin_token']}"}
+    resp = await client.post(BASE_TASKS_URL, json=payload, headers=headers)
+    assert resp.status_code == 422

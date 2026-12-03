@@ -27,15 +27,19 @@ router = APIRouter()
 
 
 def get_frontend_base_url(request: Request) -> str:
-    """Determine the live frontend base URL, guaranteeing production Vercel domain over localhost."""
+    """
+    Determine the frontend base URL dynamically from the incoming request:
+    - If the admin is using localhost (e.g., http://localhost:3000), use localhost.
+    - If the admin is using Vercel (e.g., https://...vercel.app), use Vercel.
+    - Falls back to settings.FRONTEND_URL.
+    """
     origin = request.headers.get("origin") or request.headers.get("referer")
-    if origin and "vercel.app" in origin:
+    if origin:
         parsed = urlparse(origin)
-        return f"{parsed.scheme}://{parsed.netloc}"
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
 
-    base = settings.FRONTEND_URL or "https://capstone-git-main-abhishek-ganeshwadis-projects.vercel.app"
-    if "localhost" in base:
-        base = "https://capstone-git-main-abhishek-ganeshwadis-projects.vercel.app"
+    base = settings.FRONTEND_URL or "http://localhost:3000"
     return base.rstrip("/")
 
 
@@ -89,7 +93,7 @@ async def invite_member(
         "email": normalized_email,
         "hashed_password": hashed_pwd,
         "role": "member",
-        "status": "active",
+        "status": "inactive",
         "designation": invite_data.designation or "Contributor",
         "joining_date": invite_data.joining_date,
         "requires_password_change": True,

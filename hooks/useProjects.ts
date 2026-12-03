@@ -5,7 +5,11 @@ import type {
   Project,
   UpdateProjectInput,
 } from "@/types/project";
-import { apiEndpoint, extractErrorMessage, getAuthHeaders } from "@/utils/apiConfig";
+import {
+  apiEndpoint,
+  extractErrorMessage,
+  getAuthHeaders,
+} from "@/utils/apiConfig";
 
 const DEFAULT_ROLE = "admin";
 const DEFAULT_USER_ID = "550e8400-e29b-41d4-a716-446655440000";
@@ -33,7 +37,9 @@ async function fetchProjects(
 
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(errData, "Failed to fetch projects from server"));
+    throw new Error(
+      extractErrorMessage(errData, "Failed to fetch projects from server"),
+    );
   }
 
   return response.json();
@@ -59,7 +65,9 @@ async function createProjectRequest(
 
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(errData, "Failed to create project on server."));
+    throw new Error(
+      extractErrorMessage(errData, "Failed to create project on server."),
+    );
   }
 
   return response.json();
@@ -86,7 +94,9 @@ async function updateProjectRequest(
 
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(errData, "Failed to update project on server."));
+    throw new Error(
+      extractErrorMessage(errData, "Failed to update project on server."),
+    );
   }
 
   return response.json();
@@ -110,7 +120,9 @@ async function deleteProjectRequest(
 
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(errData, "Failed to delete project on server."));
+    throw new Error(
+      extractErrorMessage(errData, "Failed to delete project on server."),
+    );
   }
 
   return response.json();

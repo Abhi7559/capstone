@@ -81,7 +81,9 @@ async function loginRequest(credentials: LoginCredentials): Promise<User> {
       const errData = await fallbackRes.json().catch(() => ({}));
       const fallbackErrorMsg =
         errData.detail ||
-        (errData.message && errData.message !== "Unauthorized" ? errData.message : null) ||
+        (errData.message && errData.message !== "Unauthorized"
+          ? errData.message
+          : null) ||
         "Invalid email or password. Please check your credentials.";
       throw new Error(fallbackErrorMsg);
     }
@@ -175,7 +177,9 @@ async function changePasswordRequest(data: {
         return await fallbackRes.json();
       }
       const errData = await fallbackRes.json().catch(() => ({}));
-      throw new Error(errData.message || errData.detail || "Failed to update password");
+      throw new Error(
+        errData.message || errData.detail || "Failed to update password",
+      );
     }
     throw err;
   }

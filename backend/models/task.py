@@ -33,8 +33,15 @@ class Task(Base):
         index=True,
         nullable=True,
     )
+    start_date: Mapped[Optional[date]] = mapped_column(Date, index=True, nullable=True)
     due_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
     tags: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    attachment_key: Mapped[Optional[str]] = mapped_column(
+        String(500), nullable=True
+    )
+    attachment_name: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True
+    )
     is_deleted: Mapped[bool] = mapped_column(
         Boolean, default=False, index=True, nullable=False
     )

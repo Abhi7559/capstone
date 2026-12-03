@@ -6,7 +6,9 @@ export default async function handler(
   res: NextApiResponse,
 ) {
   if (req.method !== "POST") {
-    return res.status(405).json({ success: false, message: "Method not allowed" });
+    return res
+      .status(405)
+      .json({ success: false, message: "Method not allowed" });
   }
 
   const { toEmail, name, signupUrl, tempPassword } = req.body || {};
@@ -88,7 +90,9 @@ export default async function handler(
       html: htmlContent,
     });
 
-    console.log(`[API /send-invitation] Email successfully dispatched to ${toEmail}: ${info.messageId}`);
+    console.log(
+      `[API /send-invitation] Email successfully dispatched to ${toEmail}: ${info.messageId}`,
+    );
     return res.status(200).json({
       success: true,
       messageId: info.messageId,
@@ -102,4 +106,3 @@ export default async function handler(
     });
   }
 }
-

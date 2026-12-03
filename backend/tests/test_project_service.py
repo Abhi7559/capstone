@@ -281,3 +281,123 @@ async def test_admin_cannot_delete_active_project(db_session: AsyncSession, admi
 
     assert "Cannot delete an active project" in str(exc_info.value.details)
 
+
+@pytest.mark.asyncio
+async def test_cannot_add_inactive_member_to_project(db_session: AsyncSession, admin_and_members):
+    """Inactive or pending-password members cannot be added to new or existing projects."""
+    admin, m1, _ = admin_and_members
+    inactive_member = await user_dao.create_user(
+        db_session,
+        {
+            "id": uuid.uuid4(),
+            "name": "Pending Member",
+            "email": f"pending_{uuid.uuid4().hex[:6]}@teamboard.com",
+            "hashed_password": hash_password("TempPass@123"),
+            "role": "member",
+            "status": "inactive",
+            "requires_password_change": True,
+        },
+    )
+
+    with pytest.raises(DomainException) as create_exc:
+        await project_service.create_project(
+            db_session,
+            ProjectCreate(
+                name="Blocked Inactive Project",
+                description="Desc",
+                memberIds=[inactive_member.id],
+            ),
+            current_user=admin,
+        )
+    assert "Cannot add inactive member" in str(create_exc.value.details)
+
+    project = await project_service.create_project(
+        db_session,
+        ProjectCreate(name="Active Roster Project", description="Desc", memberIds=[m1.id]),
+        current_user=admin,
+    )
+    with pytest.raises(DomainException) as update_exc:
+        await project_service.update_project(
+            db_session,
+            project.id,
+            ProjectUpdate(memberIds=[m1.id, inactive_member.id]),
+            current_user=admin,
+        )
+    assert "Cannot add inactive member" in str(update_exc.value.details)
+
+
+
+
+@pytest.mark.asyncio
+async def test_column_service_keeps_completed_last_on_create_and_reorder(
+    db_session: AsyncSession, admin_and_members
+):
+    """Creating or reordering columns always keeps COMPLETED ('done') as the last column."""
+    from schemas.column_schema import ColumnCreate
+    from services.column_service import column_service
+
+    admin, _, _ = admin_and_members
+    project = await project_service.create_project(
+        db_session,
+        ProjectCreate(
+            name="Column Order Project",
+            description="Test column placement",
+            status=ProjectStatus.ACTIVE,
+        ),
+        admin,
+    )
+
+    await column_service.create_column(
+        db_session, project.id, ColumnCreate(name="QA"), admin
+    )
+    cols_after_create = await column_service.get_project_columns(
+        db_session, project.id, admin
+    )
+    assert [c["slug"] for c in cols_after_create] == [
+        "todo",
+        "in_progress",
+        "qa",
+        "done",
+    ]
+
+    # Even if reorder attempts to place 'done' earlier, 'done' stays at the end
+    reordered = await column_service.reorder_columns(
+        db_session,
+        project.id,
+        [cols_after_create[-1]["id"], cols_after_create[0]["id"], cols_after_create[2]["id"], cols_after_create[1]["id"]],
+        admin,
+    )
+    assert reordered[-1]["slug"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_update_project_kanban_columns_keeps_completed_last(
+    db_session: AsyncSession, admin_and_members
+):
+    """Updating kanbanColumns on a project normalizes COMPLETED ('done') to the end."""
+    from schemas.project_schema import KanbanColumnSchema
+
+    admin, _, _ = admin_and_members
+    project = await project_service.create_project(
+        db_session,
+        ProjectCreate(
+            name="Patch Column Project",
+            description="Test PATCH kanban_columns normalization",
+            status=ProjectStatus.ACTIVE,
+        ),
+        admin,
+    )
+
+    updated = await project_service.update_project(
+        db_session,
+        project.id,
+        ProjectUpdate(
+            kanbanColumns=[
+                KanbanColumnSchema(id="col_todo", label="TO DO", status="todo", isCustom=False),
+                KanbanColumnSchema(id="col_done", label="COMPLETED", status="done", isCustom=False),
+                KanbanColumnSchema(id="col_qa", label="QA", status="qa", isCustom=True),
+            ]
+        ),
+        admin,
+    )
+    assert [c.status for c in updated.kanban_columns] == ["todo", "qa", "done"]

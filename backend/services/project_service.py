@@ -1,6 +1,6 @@
 """Project Service Layer for business logic, permissions, and validations."""
 
-from typing import List, Optional
+from typing import Any, List, Optional
 from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import status
@@ -158,7 +158,7 @@ class ProjectService:
         if role != "admin":
             raise ForbiddenException(detail="Forbidden: Only Admins can create projects.")
 
-        # Validate that all assigned memberIds exist in the workspace
+        # Validate that all assigned memberIds exist and are active in the workspace
         if project_in.member_ids:
             for member_id in project_in.member_ids:
                 user = await user_dao.get_by_id(db, member_id)
@@ -167,6 +167,12 @@ class ProjectService:
                         status_code=status.HTTP_400_BAD_REQUEST,
                         msg="Bad Request",
                         details=f"Assigned member with ID '{member_id}' does not exist in workspace.",
+                    )
+                if (user.status or "").lower() != "active" or user.requires_password_change:
+                    raise DomainException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        msg="Bad Request",
+                        details=f"Cannot add inactive member '{user.name}' to a project. Member must activate their account first.",
                     )
 
         category_val = (
@@ -241,6 +247,7 @@ class ProjectService:
 
         # Validate member_ids if provided
         if project_in.member_ids is not None:
+            existing_member_ids = {m.id for m in existing.members}
             for member_id in project_in.member_ids:
                 user = await user_dao.get_by_id(db, member_id)
                 if not user:
@@ -248,6 +255,14 @@ class ProjectService:
                         status_code=status.HTTP_400_BAD_REQUEST,
                         msg="Bad Request",
                         details=f"Assigned member with ID '{member_id}' does not exist.",
+                    )
+                if member_id not in existing_member_ids and (
+                    (user.status or "").lower() != "active" or user.requires_password_change
+                ):
+                    raise DomainException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        msg="Bad Request",
+                        details=f"Cannot add inactive member '{user.name}' to a project. Member must activate their account first.",
                     )
 
         # Build update dict from provided fields only
@@ -291,11 +306,9 @@ class ProjectService:
 
         # Persist kanban_columns when provided (column reorder or add/delete)
         if "kanban_columns" in dumped and dumped["kanban_columns"] is not None:
-            # Convert Pydantic model instances to plain dicts for JSONB storage
-            update_dict["kanban_columns"] = [
-                col if isinstance(col, dict) else col.model_dump()
-                for col in dumped["kanban_columns"]
-            ]
+            update_dict["kanban_columns"] = self._normalize_kanban_columns(
+                dumped["kanban_columns"]
+            )
 
         updated = await project_dao.update(
             db,
@@ -346,6 +359,24 @@ class ProjectService:
         return self._to_project_out(restored)
 
     @staticmethod
+    def _normalize_kanban_columns(cols: Optional[List[Any]]) -> List[dict]:
+        """Ensure the Completed ('done') column always stays at the end."""
+        if not cols:
+            return []
+        plain = [col if isinstance(col, dict) else col.model_dump() for col in cols]
+
+        def _is_done(col: dict) -> bool:
+            st = str(col.get("status") or col.get("slug") or "").strip().lower()
+            lb = str(col.get("label") or col.get("name") or "").strip().lower()
+            return st in ("done", "completed") or lb == "completed"
+
+        ordered = [c for c in plain if not _is_done(c)] + [c for c in plain if _is_done(c)]
+        for idx, col in enumerate(ordered):
+            if "order" in col:
+                col["order"] = idx
+        return ordered
+
+    @staticmethod
     def _to_project_out(project: Project) -> ProjectOut:
         """Helper to convert SQLAlchemy Project model to Pydantic ProjectOut."""
         from schemas.project_schema import ProjectMemberSummary
@@ -371,7 +402,11 @@ class ProjectService:
         if "tasks" not in insp.unloaded:
             tasks = [t for t in (project.tasks or []) if not getattr(t, "is_deleted", False)]
             if len(tasks) > 0:
-                completed_tasks = sum(1 for t in tasks if getattr(t, "status", None) == "done")
+                completed_tasks = sum(
+                    1
+                    for t in tasks
+                    if (getattr(t, "status", "") or "").lower() in ("done", "completed")
+                )
                 calc_progress = round((completed_tasks / len(tasks)) * 100)
 
         return ProjectOut(
@@ -392,7 +427,7 @@ class ProjectService:
             updated_at=project.updated_at,
             member_ids=member_uuids,
             members=member_summaries,
-            kanban_columns=project.kanban_columns or [],
+            kanban_columns=ProjectService._normalize_kanban_columns(project.kanban_columns),
         )
 
 

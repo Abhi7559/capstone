@@ -345,3 +345,59 @@ async def test_analytics_empty_project(db_session: AsyncSession):
     # 7-day completion trend has 7 days, all completed = 0
     assert len(response.completion_trends) == 7
     assert all(item.completed == 0 for item in response.completion_trends)
+
+
+@pytest.mark.asyncio
+async def test_analytics_disambiguates_duplicate_assignee_names(db_session: AsyncSession):
+    """Assignees sharing the same name receive distinct chart names and preserve individual counts."""
+    await clean_db(db_session)
+    uid = uuid.uuid4().hex[:6]
+    admin = User(
+        id=uuid.uuid4(),
+        name="Dup Test Admin",
+        email=f"dup_admin_{uid}@test.com",
+        role="admin",
+        status="active",
+        hashed_password="fake",
+    )
+    u1 = User(
+        id=uuid.uuid4(),
+        name="Abhishek G",
+        email=f"first_abh_{uid}@test.com",
+        role="member",
+        status="active",
+        hashed_password="fake",
+    )
+    u2 = User(
+        id=uuid.uuid4(),
+        name="Abhishek G",
+        email=f"second_abh_{uid}@test.com",
+        role="member",
+        status="active",
+        hashed_password="fake",
+    )
+    proj = Project(
+        id=uuid.uuid4(),
+        name="Dup Name Project",
+        description="Test duplicate assignee names",
+        status="active",
+    )
+    db_session.add_all([admin, u1, u2, proj])
+    await db_session.flush()
+
+    today = datetime.now(timezone.utc).date()
+    db_session.add_all([
+        Task(id=uuid.uuid4(), project_id=proj.id, title="T1", description="D", status="todo", priority="medium", assignee_id=u1.id, due_date=today),
+        Task(id=uuid.uuid4(), project_id=proj.id, title="T2", description="D", status="todo", priority="medium", assignee_id=u1.id, due_date=today),
+        Task(id=uuid.uuid4(), project_id=proj.id, title="T3", description="D", status="todo", priority="medium", assignee_id=u2.id, due_date=today),
+    ])
+    await db_session.commit()
+
+    res = await analytics_service.get_analytics_data(db_session, admin, project_id=proj.id)
+    assert len(res.tasks_by_assignee) == 2
+    labels = [item.name for item in res.tasks_by_assignee]
+    assert len(set(labels)) == 2
+    counts_by_id = {item.assignee_id: item.count for item in res.tasks_by_assignee}
+    assert counts_by_id[str(u1.id)] == 2
+    assert counts_by_id[str(u2.id)] == 1
+

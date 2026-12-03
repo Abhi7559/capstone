@@ -6,8 +6,10 @@
  */
 import { useAppStore } from "@/store";
 
-export const DEFAULT_PRODUCTION_BACKEND = "https://teamhub-backend-p5a1.onrender.com";
-export const ALTERNATIVE_BACKEND = "https://workstream-backend-1rr8.onrender.com";
+export const DEFAULT_PRODUCTION_BACKEND =
+  "https://teamhub-backend-p5a1.onrender.com";
+export const ALTERNATIVE_BACKEND =
+  "https://workstream-backend-1rr8.onrender.com";
 
 /**
  * Sanitizes any backend URL string, safely handling accidental duplication,
@@ -32,10 +34,11 @@ export function cleanBackendUrl(raw?: string): string {
 }
 
 function resolveApiBaseUrl(): string {
+  // If explicitly configured in environment, use it
   const direct = cleanBackendUrl(
     process.env.NEXT_PUBLIC_API_BASE_URL || process.env.NEXT_PUBLIC_API_URL,
   );
-  if (direct && !direct.includes("localhost:8000")) {
+  if (direct) {
     if (direct.includes("/task_management/api/v1")) {
       return direct;
     }
@@ -45,14 +48,18 @@ function resolveApiBaseUrl(): string {
   const backendHost = cleanBackendUrl(
     process.env.NEXT_PUBLIC_BACKEND_URL || process.env.BACKEND_API_URL,
   );
-  if (backendHost && !backendHost.includes("localhost:8000")) {
+  if (backendHost) {
     if (backendHost.includes("/task_management/api/v1")) {
       return backendHost;
     }
     return `${backendHost}/task_management/api/v1`;
   }
 
-  return `${DEFAULT_PRODUCTION_BACKEND}/task_management/api/v1`;
+  // On Vercel, use live Render backend; locally, use local FastAPI backend
+  if (process.env.VERCEL) {
+    return `${DEFAULT_PRODUCTION_BACKEND}/task_management/api/v1`;
+  }
+  return "http://localhost:8000/task_management/api/v1";
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();
@@ -63,21 +70,26 @@ export const API_BASE_URL = resolveApiBaseUrl();
  */
 export function getBackendHost(): string {
   const direct = cleanBackendUrl(process.env.BACKEND_API_URL);
-  if (direct && !direct.includes("localhost:8000")) return direct;
+  if (direct) return direct;
 
-  const nextPublicBackend = cleanBackendUrl(process.env.NEXT_PUBLIC_BACKEND_URL);
-  if (nextPublicBackend && !nextPublicBackend.includes("localhost:8000")) {
+  const nextPublicBackend = cleanBackendUrl(
+    process.env.NEXT_PUBLIC_BACKEND_URL,
+  );
+  if (nextPublicBackend) {
     return nextPublicBackend.replace(/\/task_management\/api\/v1\/?$/, "");
   }
 
   const nextPublicApi = cleanBackendUrl(
     process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_API_BASE_URL,
   );
-  if (nextPublicApi && !nextPublicApi.includes("localhost:8000")) {
+  if (nextPublicApi) {
     return nextPublicApi.replace(/\/task_management\/api\/v1\/?$/, "");
   }
 
-  return DEFAULT_PRODUCTION_BACKEND;
+  if (process.env.VERCEL) {
+    return DEFAULT_PRODUCTION_BACKEND;
+  }
+  return "http://127.0.0.1:8000";
 }
 
 /**
@@ -197,4 +209,3 @@ export function extractErrorMessage(errData: any, defaultMsg: string): string {
 
   return defaultMsg;
 }
-

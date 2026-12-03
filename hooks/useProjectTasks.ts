@@ -7,7 +7,11 @@ import type {
   TaskFilters,
   UpdateTaskInput,
 } from "@/types/task";
-import { apiEndpoint, extractErrorMessage, getAuthHeaders } from "@/utils/apiConfig";
+import {
+  apiEndpoint,
+  extractErrorMessage,
+  getAuthHeaders,
+} from "@/utils/apiConfig";
 
 async function fetchProjectTasks(
   projectId?: string,
@@ -92,7 +96,9 @@ async function createTaskRequest(
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(err, "Failed to create task on server"));
+    throw new Error(
+      extractErrorMessage(err, "Failed to create task on server"),
+    );
   }
 
   return response.json();
@@ -116,7 +122,9 @@ async function updateTaskRequest(
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(err, "Failed to update task on server"));
+    throw new Error(
+      extractErrorMessage(err, "Failed to update task on server"),
+    );
   }
 
   return response.json();
@@ -137,7 +145,9 @@ async function deleteTaskRequest(
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(err, "Failed to delete task on server"));
+    throw new Error(
+      extractErrorMessage(err, "Failed to delete task on server"),
+    );
   }
 }
 
@@ -199,12 +209,66 @@ export function useUpdateTask() {
       taskId: string;
       input: UpdateTaskInput;
     }) => updateTaskRequest(taskId, input, currentUser?.role, currentUser?.id),
-    onSuccess: (updatedTask) => {
+    onMutate: ({ taskId }) => {
+      const taskQueries = queryClient.getQueriesData<Task[]>({
+        queryKey: ["projectTasks"],
+      });
+      let previousStatus: Task["status"] | undefined;
+      for (const [, tasks] of taskQueries) {
+        if (Array.isArray(tasks)) {
+          const match = tasks.find((t) => t.id === taskId);
+          if (match) {
+            previousStatus = match.status;
+            break;
+          }
+        }
+      }
+      return { previousStatus };
+    },
+    onSuccess: (updatedTask, variables, context) => {
       queryClient.invalidateQueries({ queryKey: ["task", updatedTask.id] });
       queryClient.invalidateQueries({ queryKey: ["projectTasks"] });
       queryClient.invalidateQueries({ queryKey: ["dashboardData"] });
       queryClient.invalidateQueries({ queryKey: ["analyticsData"] });
-      queryClient.invalidateQueries({ queryKey: ["projectActivities"] });
+
+      const prevStatus = context?.previousStatus;
+      const statusChanged =
+        Boolean(variables.input.status) &&
+        (!prevStatus ||
+          prevStatus.toLowerCase() !== updatedTask.status.toLowerCase());
+
+      if (statusChanged && prevStatus) {
+        queryClient.setQueryData<ProjectActivity[]>(
+          ["projectActivities", updatedTask.projectId],
+          (old) => {
+            const optimistic: ProjectActivity = {
+              id: `optimistic-${updatedTask.id}-${Date.now()}`,
+              projectId: updatedTask.projectId,
+              taskId: updatedTask.id,
+              taskTitle: updatedTask.title,
+              userId: currentUser?.id || "",
+              userName: currentUser?.name || "You",
+              fromStatus: prevStatus,
+              toStatus: updatedTask.status,
+              createdAt: new Date().toISOString(),
+            };
+            return [optimistic, ...(old || [])];
+          },
+        );
+        // Reconcile optimistic entry with persisted PostgreSQL record once SQS worker commits
+        setTimeout(() => {
+          queryClient.invalidateQueries({
+            queryKey: ["projectActivities", updatedTask.projectId],
+          });
+        }, 400);
+        setTimeout(() => {
+          queryClient.invalidateQueries({
+            queryKey: ["projectActivities", updatedTask.projectId],
+          });
+        }, 1500);
+      } else {
+        queryClient.invalidateQueries({ queryKey: ["projectActivities"] });
+      }
     },
   });
 
@@ -233,7 +297,9 @@ async function fetchProjectActivities(
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(err, "Failed to fetch project activities"));
+    throw new Error(
+      extractErrorMessage(err, "Failed to fetch project activities"),
+    );
   }
 
   return response.json();
@@ -247,6 +313,8 @@ export function useProjectActivities(projectId: string) {
     queryFn: () =>
       fetchProjectActivities(projectId, currentUser?.role, currentUser?.id),
     enabled: Boolean(projectId),
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 }
 

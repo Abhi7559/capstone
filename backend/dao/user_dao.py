@@ -32,11 +32,12 @@ class UserDAO(BaseDAO[User]):
         self, db: AsyncSession, user: User, new_hashed_password: str
     ) -> User:
         """
-        Update the user's password hash and clear the forced-change flag.
+        Update the user's password hash, activate user status, and clear the forced-change flag.
         Never stores plain-text passwords.
         """
         user.hashed_password = new_hashed_password
         user.requires_password_change = False
+        user.status = "active"
         db.add(user)
         await db.commit()
         await db.refresh(user)

@@ -1,11 +1,15 @@
 import json
+import logging
 from typing import List, Union
 from pydantic import Field, AliasChoices, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from core.secrets import get_secrets, SecretsManagerError
+
+logger = logging.getLogger("teamhub.config")
 
 
 class Settings(BaseSettings):
-    """Centralized typed configuration loaded from .env."""
+    """Centralized typed configuration loaded from .env and augmented with AWS Secrets Manager."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -118,6 +122,58 @@ class Settings(BaseSettings):
         description="Frontend base URL for invitation and activation links",
     )
 
+    # AWS & Object Storage (Floci / S3)
+    AWS_ENDPOINT_URL: str = Field(
+        default="",
+        description="Custom AWS endpoint for local emulation (Floci)",
+    )
+    AWS_S3_ENDPOINT_URL: str = Field(
+        default="",
+        description="Dedicated S3 endpoint for local emulation or a private S3-compatible service",
+    )
+    AWS_SECRETS_ENDPOINT_URL: str = Field(
+        default="",
+        description="Dedicated AWS Secrets Manager endpoint",
+    )
+    AWS_REGION: str = Field(
+        default="us-east-1",
+        description="AWS region",
+    )
+    AWS_DEFAULT_REGION: str = Field(
+        default="us-east-1",
+        description="Backward-compatible AWS region setting",
+    )
+    AWS_SECRET_ID: str = Field(
+        default="teamhub/backend/secrets",
+        description="Secret ID for AWS Secrets Manager",
+    )
+
+    # SQS Queue Configuration
+    SQS_ENDPOINT_URL: str = Field(
+        default="",
+        description="SQS endpoint URL (defaults to AWS_ENDPOINT_URL or http://floci:4566)",
+    )
+    SQS_QUEUE_NAME: str = Field(
+        default="team-hub-task-status-events",
+        description="Main SQS queue name for task status events",
+    )
+    SQS_DLQ_NAME: str = Field(
+        default="team-hub-task-status-events-dlq",
+        description="Dead-Letter Queue name for task status events",
+    )
+    SQS_MAX_RECEIVE_COUNT: int = Field(
+        default=3,
+        description="Max processing attempts before redriving to DLQ",
+    )
+    SQS_VISIBILITY_TIMEOUT: int = Field(
+        default=30,
+        description="Visibility timeout in seconds",
+    )
+    SQS_WAIT_TIME_SECONDS: int = Field(
+        default=10,
+        description="Long-poll wait time in seconds",
+    )
+
     # Compatibility aliases
     @property
     def SECRET_KEY(self) -> str:
@@ -132,5 +188,23 @@ class Settings(BaseSettings):
         return self.TOKEN_REFRESH_TOKEN_EXPIRE_DAYS
 
 
+def create_settings() -> Settings:
+    """Instantiate settings and merge credentials from AWS Secrets Manager if available."""
+    cfg = Settings()
+    try:
+        app_secrets = get_secrets()
+        if app_secrets.SECRET_KEY:
+            cfg.TOKEN_SECRET_KEY = app_secrets.SECRET_KEY
+        if app_secrets.DATABASE_URL:
+            cfg.DATABASE_URL = Settings.assemble_db_url(app_secrets.DATABASE_URL)
+        if app_secrets.SMTP_PASSWORD:
+            cfg.SMTP_PASSWORD = app_secrets.SMTP_PASSWORD
+    except SecretsManagerError as err:
+        logger.warning("[CONFIG] Could not load secrets from Secrets Manager (%s). Using environment defaults.", err)
+    except Exception as err:
+        logger.warning("[CONFIG] Unexpected error loading Secrets Manager: %s. Using environment defaults.", err)
+    return cfg
+
+
 # Single shared configuration object instantiated once at import time
-settings = Settings()
+settings = create_settings()

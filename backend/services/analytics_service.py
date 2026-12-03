@@ -37,6 +37,18 @@ class AnalyticsService:
         {"key": "done", "name": "Done", "color": "#22c55e"},
     ]
 
+    # Distinct palette for custom columns added by users
+    CUSTOM_PALETTE = [
+        "#a855f7",  # purple
+        "#ec4899",  # pink
+        "#f59e0b",  # amber
+        "#06b6d4",  # cyan
+        "#10b981",  # emerald
+        "#6366f1",  # indigo
+        "#f97316",  # orange
+        "#84cc16",  # lime
+    ]
+
     async def get_analytics_data(
         self,
         db: AsyncSession,
@@ -107,7 +119,11 @@ class AnalyticsService:
         project_id: Optional[UUID] = None,
         allowed_project_ids: Optional[List[UUID]] = None,
     ) -> List[StatusDistributionItem]:
-        """Aggregate task counts per status, preserving consistent order and fill colors."""
+        """
+        Aggregate task counts per status.
+        Dynamically includes any custom Kanban columns configured on projects
+        as well as default statuses.
+        """
         db_counts = await task_dao.get_status_distribution(
             db,
             project_id=project_id,
@@ -115,20 +131,89 @@ class AnalyticsService:
             include_deleted=False,
         )
 
+        # Collect configured columns from project(s)
+        custom_columns_map: Dict[str, str] = {}
+        if project_id is not None:
+            proj = await project_dao.get_by_id(db, project_id)
+            if proj and proj.kanban_columns:
+                for col in proj.kanban_columns:
+                    col_slug = (col.get("status") or col.get("slug") or col.get("id") or "").lower()
+                    col_name = col.get("name") or col.get("label") or col_slug.replace("_", " ").title()
+                    if col_slug:
+                        custom_columns_map[col_slug] = col_name
+        else:
+            # Global or all allowed projects: aggregate column names across projects
+            projects_to_check = []
+            if allowed_project_ids:
+                for pid in allowed_project_ids:
+                    p = await project_dao.get_by_id(db, pid)
+                    if p:
+                        projects_to_check.append(p)
+            else:
+                projects_to_check = await project_dao.get_all_admin(db, limit=1000)
+
+            for p in projects_to_check:
+                if p and p.kanban_columns:
+                    for col in p.kanban_columns:
+                        col_slug = (col.get("status") or col.get("slug") or col.get("id") or "").lower()
+                        col_name = col.get("name") or col.get("label") or col_slug.replace("_", " ").title()
+                        if col_slug and col_slug not in custom_columns_map:
+                            custom_columns_map[col_slug] = col_name
+
         slices = []
+        handled_keys = set()
+
+        # 1. First add standard statuses (preserving standard order and colors)
         for cfg in self.STATUS_CONFIG:
             key = cfg["key"]
+            handled_keys.add(key)
             if key == "done":
                 count = db_counts.get("done", 0) + db_counts.get("completed", 0)
+                handled_keys.add("completed")
             else:
                 count = db_counts.get(key, 0)
+
+            # Use custom display name if project renamed the standard column
+            display_name = custom_columns_map.get(key, cfg["name"])
             slices.append(
                 StatusDistributionItem(
-                    name=cfg["name"],
+                    name=display_name,
                     value=count,
                     color=cfg["color"],
                 )
             )
+
+        # 2. Add custom columns defined in kanban_columns (even if count is 0 when scoped to single project)
+        palette_idx = 0
+        for col_slug, col_name in custom_columns_map.items():
+            if col_slug not in handled_keys:
+                handled_keys.add(col_slug)
+                count = db_counts.get(col_slug, 0)
+                color = self.CUSTOM_PALETTE[palette_idx % len(self.CUSTOM_PALETTE)]
+                palette_idx += 1
+                slices.append(
+                    StatusDistributionItem(
+                        name=col_name,
+                        value=count,
+                        color=color,
+                    )
+                )
+
+        # 3. Add any other status existing in database tasks not covered yet
+        for status_key, count in db_counts.items():
+            if status_key not in handled_keys:
+                handled_keys.add(status_key)
+                formatted_name = status_key.replace("_", " ").title()
+                color = self.CUSTOM_PALETTE[palette_idx % len(self.CUSTOM_PALETTE)]
+                palette_idx += 1
+                slices.append(
+                    StatusDistributionItem(
+                        name=formatted_name,
+                        value=count,
+                        color=color,
+                    )
+                )
+
         return slices
 
     async def _calculate_tasks_by_assignee(
@@ -146,15 +231,37 @@ class AnalyticsService:
             include_deleted=False,
         )
 
+        from collections import Counter
+
+        name_counts = Counter(
+            (row.get("assignee_name") or "Unassigned").strip()
+            for row in workload_rows
+        )
+        seen_names: Dict[str, int] = {}
+
         items = []
         for row in workload_rows:
-            full_name = row["assignee_name"]
-            short_name = full_name.split(" ")[0] if full_name else "Unassigned"
+            full_name = (row.get("assignee_name") or "Unassigned").strip()
+            email = row.get("assignee_email")
+            assignee_id = row.get("assignee_id")
             count = row["count"]
+
+            if name_counts[full_name] > 1:
+                seen_names[full_name] = seen_names.get(full_name, 0) + 1
+                if email:
+                    email_prefix = email.split("@")[0][:8]
+                    display_name = f"{full_name} ({email_prefix})"
+                else:
+                    display_name = f"{full_name} ({seen_names[full_name]})"
+            else:
+                display_name = full_name
+
             items.append(
                 AssigneeDistributionItem(
+                    assignee_id=str(assignee_id) if assignee_id else None,
                     assignee=full_name,
-                    name=short_name,
+                    email=email,
+                    name=display_name,
                     count=count,
                     tasks_count=count,
                 )

@@ -344,3 +344,71 @@ async def test_member_permissions_and_restrictions(client: AsyncClient):
     assert admin_promote.status_code == 200
     assert admin_promote.json()["role"] == "admin"
 
+
+@pytest.mark.asyncio
+async def test_invited_member_status_lifecycle_and_project_guard(client: AsyncClient):
+    """Invited member starts inactive, cannot be added to projects, and becomes active after setting password."""
+    login_res = await client.post(
+        f"{settings.API_V1_PREFIX}/auth/login",
+        json={"email": "admin@teamboard.com", "password": "Admin@123"},
+    )
+    admin_token = login_res.json()["accessToken"]
+
+    invite_res = await client.post(
+        f"{settings.API_V1_PREFIX}/members/invite",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "name": "Lifecycle Member",
+            "email": "lifecycle.member@teamboard.com",
+            "designation": "Engineer",
+        },
+    )
+    assert invite_res.status_code == 201
+    member = invite_res.json()["member"]
+    assert member["status"] == "inactive"
+    assert member["requiresPasswordChange"] is True
+    member_id = member["id"]
+    invite_token = invite_res.json()["invitationToken"]
+
+    # Adding inactive member to a new project must fail with 400
+    proj_fail_res = await client.post(
+        f"{settings.API_V1_PREFIX}/projects",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "name": "Inactive Member Project",
+            "description": "Should reject inactive member",
+            "memberIds": [member_id],
+        },
+    )
+    assert proj_fail_res.status_code == 400
+    assert "inactive" in str(proj_fail_res.json()).lower()
+
+    # Complete signup to set new password -> activates member
+    signup_res = await client.post(
+        f"{settings.API_V1_PREFIX}/auth/signup",
+        json={
+            "email": "lifecycle.member@teamboard.com",
+            "newPassword": "ActivePassword@123",
+            "confirmPassword": "ActivePassword@123",
+            "token": invite_token,
+        },
+    )
+    assert signup_res.status_code == 200
+    activated = signup_res.json()["user"]
+    assert activated["status"] == "active"
+    assert activated["requiresPasswordChange"] is False
+
+    # Now member can be added to a project
+    proj_ok_res = await client.post(
+        f"{settings.API_V1_PREFIX}/projects",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "name": "Active Member Project",
+            "description": "Should succeed once active",
+            "memberIds": [member_id],
+        },
+    )
+    assert proj_ok_res.status_code == 201
+    assert member_id in proj_ok_res.json()["memberIds"]
+
+

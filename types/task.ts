@@ -9,8 +9,11 @@ export interface Task {
   priority: TaskPriority;
   status: TaskStatus;
   assigneeId?: string; // UUID string of assigned User (optional)
+  startDate?: string; // YYYY-MM-DD format
   dueDate?: string; // YYYY-MM-DD format
   tags: string[];
+  attachmentKey?: string;
+  attachmentName?: string;
   isDeleted?: boolean;
   createdAt: string; // ISO date string
   updatedAt: string; // ISO date string
@@ -33,6 +36,7 @@ export interface CreateTaskInput {
   priority: TaskPriority;
   status?: TaskStatus;
   assigneeId?: string;
+  startDate?: string;
   dueDate?: string;
   tags?: string[];
 }
@@ -44,6 +48,7 @@ export interface UpdateTaskInput {
   priority?: TaskPriority;
   status?: TaskStatus;
   assigneeId?: string;
+  startDate?: string;
   dueDate?: string;
   tags?: string[];
 }

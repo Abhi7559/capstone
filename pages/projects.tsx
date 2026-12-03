@@ -48,9 +48,14 @@ export default function ProjectsPage() {
 
   const calculateProjectProgress = (projectId: string) => {
     if (!allTasks || allTasks.length === 0) return 0;
-    const pTasks = allTasks.filter((t) => t.projectId === projectId);
+    const pTasks = allTasks.filter(
+      (t) => t.projectId === projectId && !t.isDeleted,
+    );
     if (pTasks.length === 0) return 0;
-    const completed = pTasks.filter((t) => t.status === "done").length;
+    const completed = pTasks.filter((t) => {
+      const s = (t.status || "").toLowerCase();
+      return s === "done" || s === "completed";
+    }).length;
     return Math.round((completed / pTasks.length) * 100);
   };
 
@@ -118,8 +123,7 @@ export default function ProjectsPage() {
       await deleteProject(deletingProjectId);
       showToast("Project deleted successfully!");
     } catch (err: unknown) {
-      const errorMsg =
-        (err as Error)?.message || "Failed to delete project.";
+      const errorMsg = (err as Error)?.message || "Failed to delete project.";
       showToast(errorMsg);
     } finally {
       setDeletingProjectId(null);
@@ -150,7 +154,9 @@ export default function ProjectsPage() {
 
   // Metrics calculations
   const allProjectsList = projects || [];
-  const nonArchivedList = allProjectsList.filter((p) => p.status !== "archived");
+  const nonArchivedList = allProjectsList.filter(
+    (p) => p.status !== "archived",
+  );
   const totalCount = nonArchivedList.length;
   const activeCount = allProjectsList.filter(
     (p) => p.status === "active",
@@ -193,10 +199,22 @@ export default function ProjectsPage() {
       return a.status.localeCompare(b.status);
     });
 
-  // Reset to page 1 on filter or search changes
-  useEffect(() => {
+  const handleStatusFilterChange = (
+    nextStatus: "all" | "active" | "completed" | "archived",
+  ) => {
+    setStatusFilter(nextStatus);
     setCurrentPage(1);
-  }, [searchQuery, statusFilter, sortBy]);
+  };
+
+  const handleSearchChange = (value: string) => {
+    setSearchQuery(value);
+    setCurrentPage(1);
+  };
+
+  const handleSortChange = (nextSort: "newest" | "name" | "status") => {
+    setSortBy(nextSort);
+    setCurrentPage(1);
+  };
 
   // Paginated slice for current page
   const totalPages = Math.max(1, Math.ceil(filteredProjects.length / pageSize));
@@ -412,7 +430,7 @@ export default function ProjectsPage() {
               <div className="flex items-center space-x-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setStatusFilter("all")}
+                  onClick={() => handleStatusFilterChange("all")}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition ${
                     statusFilter === "all"
                       ? "bg-gray-900 text-white shadow-sm"
@@ -433,7 +451,7 @@ export default function ProjectsPage() {
 
                 <button
                   type="button"
-                  onClick={() => setStatusFilter("active")}
+                  onClick={() => handleStatusFilterChange("active")}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition ${
                     statusFilter === "active"
                       ? "bg-emerald-600 text-white shadow-sm"
@@ -454,7 +472,7 @@ export default function ProjectsPage() {
 
                 <button
                   type="button"
-                  onClick={() => setStatusFilter("completed")}
+                  onClick={() => handleStatusFilterChange("completed")}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition ${
                     statusFilter === "completed"
                       ? "bg-purple-600 text-white shadow-sm"
@@ -475,7 +493,7 @@ export default function ProjectsPage() {
 
                 <button
                   type="button"
-                  onClick={() => setStatusFilter("archived")}
+                  onClick={() => handleStatusFilterChange("archived")}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition ${
                     statusFilter === "archived"
                       ? "bg-amber-600 text-white shadow-sm"
@@ -503,7 +521,7 @@ export default function ProjectsPage() {
                     type="text"
                     placeholder="Search projects..."
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => handleSearchChange(e.target.value)}
                     className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2 pl-9 text-xs outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                   />
                   <svg
@@ -528,7 +546,9 @@ export default function ProjectsPage() {
                 <select
                   value={sortBy}
                   onChange={(e) =>
-                    setSortBy(e.target.value as "newest" | "name" | "status")
+                    handleSortChange(
+                      e.target.value as "newest" | "name" | "status",
+                    )
                   }
                   className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 outline-none focus:ring-2 focus:ring-blue-100"
                 >
@@ -602,6 +622,7 @@ export default function ProjectsPage() {
                     onClick={() => {
                       setSearchQuery("");
                       setStatusFilter("all");
+                      setCurrentPage(1);
                     }}
                     className="inline-flex items-center rounded-xl border border-gray-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-gray-700 shadow-sm hover:bg-gray-50 transition"
                   >
@@ -856,31 +877,6 @@ export default function ProjectsPage() {
                                   <span>🔄</span> Restore
                                 </button>
                               )}
-                              {isAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenEditModal(project)}
-                                  className="p-1.5 rounded-lg text-gray-400 hover:text-blue-600 hover:bg-blue-50 transition focus:outline-none"
-                                  title="Edit Project"
-                                  aria-label="Edit Project"
-                                >
-                                  <svg
-                                    className="w-4 h-4"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    viewBox="0 0 24 24"
-                                    aria-hidden="true"
-                                  >
-                                    <title>Edit Project</title>
-                                    <path
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                      strokeWidth="2"
-                                      d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"
-                                    />
-                                  </svg>
-                                </button>
-                              )}
                               <div
                                 className="relative inline-block text-left"
                                 ref={isDropdownOpen ? dropdownRef : null}
@@ -980,44 +976,58 @@ export default function ProjectsPage() {
             {filteredProjects.length > 0 && (
               <div className="mt-8 flex flex-col sm:flex-row items-center justify-between gap-4 rounded-2xl border border-gray-200 bg-white p-4 shadow-xs">
                 <p className="text-xs text-gray-500 font-medium">
-                  Showing <span className="font-bold text-gray-900">{startIndex + 1}</span> to{" "}
+                  Showing{" "}
+                  <span className="font-bold text-gray-900">
+                    {startIndex + 1}
+                  </span>{" "}
+                  to{" "}
                   <span className="font-bold text-gray-900">
                     {Math.min(startIndex + pageSize, filteredProjects.length)}
                   </span>{" "}
-                  of <span className="font-bold text-gray-900">{filteredProjects.length}</span> projects
+                  of{" "}
+                  <span className="font-bold text-gray-900">
+                    {filteredProjects.length}
+                  </span>{" "}
+                  projects
                 </p>
 
                 <div className="flex items-center space-x-2">
                   <button
                     type="button"
                     disabled={effectivePage <= 1}
-                    onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
+                    onClick={() =>
+                      setCurrentPage((prev) => Math.max(1, prev - 1))
+                    }
                     className="inline-flex items-center px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-xs font-semibold text-gray-700 shadow-xs hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition"
                   >
                     ← Previous
                   </button>
 
                   <div className="flex items-center space-x-1">
-                    {Array.from({ length: totalPages }, (_, i) => i + 1).map((pNum) => (
-                      <button
-                        key={pNum}
-                        type="button"
-                        onClick={() => setCurrentPage(pNum)}
-                        className={`min-w-[32px] h-8 rounded-lg text-xs font-bold transition ${
-                          effectivePage === pNum
-                            ? "bg-blue-600 text-white shadow-xs"
-                            : "bg-white text-gray-700 border border-gray-200 hover:bg-gray-50"
-                        }`}
-                      >
-                        {pNum}
-                      </button>
-                    ))}
+                    {Array.from({ length: totalPages }, (_, i) => i + 1).map(
+                      (pNum) => (
+                        <button
+                          key={pNum}
+                          type="button"
+                          onClick={() => setCurrentPage(pNum)}
+                          className={`min-w-[32px] h-8 rounded-lg text-xs font-bold transition ${
+                            effectivePage === pNum
+                              ? "bg-blue-600 text-white shadow-xs"
+                              : "bg-white text-gray-700 border border-gray-200 hover:bg-gray-50"
+                          }`}
+                        >
+                          {pNum}
+                        </button>
+                      ),
+                    )}
                   </div>
 
                   <button
                     type="button"
                     disabled={effectivePage >= totalPages}
-                    onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
+                    onClick={() =>
+                      setCurrentPage((prev) => Math.min(totalPages, prev + 1))
+                    }
                     className="inline-flex items-center px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-xs font-semibold text-gray-700 shadow-xs hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition"
                   >
                     Next →
@@ -1069,7 +1079,9 @@ export default function ProjectsPage() {
                     fill="none"
                     viewBox="0 0 24 24"
                     stroke="currentColor"
+                    aria-hidden="true"
                   >
+                    <title>Active Project Warning</title>
                     <path
                       strokeLinecap="round"
                       strokeLinejoin="round"
@@ -1083,7 +1095,9 @@ export default function ProjectsPage() {
                     fill="none"
                     viewBox="0 0 24 24"
                     stroke="currentColor"
+                    aria-hidden="true"
                   >
+                    <title>Delete Project</title>
                     <path
                       strokeLinecap="round"
                       strokeLinejoin="round"

@@ -250,10 +250,11 @@ class TaskDAO(BaseDAO[Task]):
             select(
                 Task.assignee_id,
                 User.name.label("assignee_name"),
+                User.email.label("assignee_email"),
                 func.count(Task.id).label("task_count"),
             )
             .outerjoin(User, Task.assignee_id == User.id)
-            .group_by(Task.assignee_id, User.name)
+            .group_by(Task.assignee_id, User.name, User.email)
         )
         if not include_deleted:
             query = query.where(Task.is_deleted == False)
@@ -268,10 +269,11 @@ class TaskDAO(BaseDAO[Task]):
         result = await db.execute(query)
         workload = []
         for row in result.all():
-            a_id, a_name, count = row[0], row[1], row[2]
+            a_id, a_name, a_email, count = row[0], row[1], row[2], row[3]
             workload.append({
                 "assignee_id": a_id,
                 "assignee_name": a_name if a_name else "Unassigned",
+                "assignee_email": a_email,
                 "count": int(count),
             })
         return workload

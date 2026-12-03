@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ChangePasswordModal } from "@/components/ChangePasswordModal";
 import { useDeleteMember, useUpdateMember } from "@/hooks/useMembers";
 import type { User } from "@/types/auth";
+import { getMemberStatusLabel, isMemberActive } from "@/utils/memberUtils";
 
 interface MemberProfileModalProps {
   member: User | null;
@@ -299,8 +300,14 @@ export function MemberProfileModal({
                 <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block">
                   Status
                 </span>
-                <span className="inline-block rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 text-xs font-bold capitalize">
-                  {member.status || "Active"}
+                <span
+                  className={`inline-block rounded-md px-2.5 py-0.5 text-xs font-bold capitalize ${
+                    isMemberActive(member)
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-amber-50 text-amber-700 border border-amber-200"
+                  }`}
+                >
+                  {getMemberStatusLabel(member)}
                 </span>
               </div>
             </div>

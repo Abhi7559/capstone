@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ErrorLayout } from "@/components/ErrorLayout";
@@ -17,8 +18,10 @@ import {
   useUpdateTask,
 } from "@/hooks/useProjectTasks";
 import { useAuthStore } from "@/store/useAuthStore";
-import type { KanbanColumnDef } from "@/types/project";
+import type { KanbanColumnDef, ProjectActivity } from "@/types/project";
 import type { Task, TaskFilters, TaskPriority, TaskStatus } from "@/types/task";
+import { isMemberActive } from "@/utils/memberUtils";
+import { validateTaskStatusTransition } from "@/utils/taskUtils";
 
 // ─── Local alias so the rest of the file stays unchanged ─────────────────────
 interface KanbanColumn {
@@ -28,6 +31,8 @@ interface KanbanColumn {
   color: string;
   isCustom?: boolean;
 }
+
+const STANDARD_COLUMN_STATUSES = new Set(["todo", "in_progress", "done"]);
 
 const DEFAULT_COLUMNS: KanbanColumn[] = [
   {
@@ -61,6 +66,26 @@ function toColumnDef(col: KanbanColumn): KanbanColumnDef {
   };
 }
 
+/** Identify the terminal Completed column so it always remains at the end of the board */
+function isCompletedColumn(
+  col: Pick<KanbanColumn, "status" | "label">,
+): boolean {
+  const statusNorm = (col.status || "").trim().toLowerCase();
+  const labelNorm = (col.label || "").trim().toLowerCase();
+  return (
+    statusNorm === "done" ||
+    statusNorm === "completed" ||
+    labelNorm === "completed"
+  );
+}
+
+/** Keep COMPLETED fixed as the rightmost Kanban column across load, add, and reorder */
+function ensureCompletedColumnLast(cols: KanbanColumn[]): KanbanColumn[] {
+  const nonCompleted = cols.filter((c) => !isCompletedColumn(c));
+  const completed = cols.filter((c) => isCompletedColumn(c));
+  return [...nonCompleted, ...completed];
+}
+
 /** Convert backend KanbanColumnDef → local KanbanColumn shape */
 function fromColumnDef(def: KanbanColumnDef): KanbanColumn {
   return {
@@ -74,6 +99,7 @@ function fromColumnDef(def: KanbanColumnDef): KanbanColumn {
 
 export default function ProjectTaskBoardPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { id } = router.query;
   const projectId = typeof id === "string" ? id : "";
 
@@ -100,6 +126,20 @@ export default function ProjectTaskBoardPage() {
   const [viewingTask, setViewingTask] = useState<Task | null>(null);
   const [deletingTask, setDeletingTask] = useState<Task | null>(null);
   const [restoringTask, setRestoringTask] = useState<Task | null>(null);
+  const [permanentDeletingTaskId, setPermanentDeletingTaskId] = useState<
+    string | null
+  >(null);
+  const [removingMember, setRemovingMember] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [isRemovingMember, setIsRemovingMember] = useState(false);
+  const [deletingColumn, setDeletingColumn] = useState<KanbanColumn | null>(
+    null,
+  );
+  const [isDeletingColumn, setIsDeletingColumn] = useState(false);
+  const [selectedAddMemberId, setSelectedAddMemberId] = useState("");
+  const [isAddingMember, setIsAddingMember] = useState(false);
   const [isArchivedTasksModalOpen, setIsArchivedTasksModalOpen] =
     useState(false);
   const [archivedSearchQuery, setArchivedSearchQuery] = useState("");
@@ -115,7 +155,7 @@ export default function ProjectTaskBoardPage() {
       columnsInitialized.current = true;
       const saved = currentProject.kanbanColumns;
       if (saved && saved.length > 0) {
-        setColumns(saved.map(fromColumnDef));
+        setColumns(ensureCompletedColumnLast(saved.map(fromColumnDef)));
       } else {
         setColumns(DEFAULT_COLUMNS);
       }
@@ -174,11 +214,29 @@ export default function ProjectTaskBoardPage() {
       if (fromIdx === targetIndex || Number.isNaN(fromIdx)) return;
 
       const updated = [...columns];
+      const colToMove = columns[fromIdx];
+      if (STANDARD_COLUMN_STATUSES.has(colToMove.status)) {
+        showToast("Standard columns are fixed and cannot be moved.");
+        return;
+      }
+      const targetCol = columns[targetIndex];
       const [movedCol] = updated.splice(fromIdx, 1);
       updated.splice(targetIndex, 0, movedCol);
-      setColumns(updated);
+      const normalized = ensureCompletedColumnLast(updated);
+
+      const unchanged =
+        normalized.map((c) => c.id).join("|") ===
+        columns.map((c) => c.id).join("|");
+      if (unchanged) {
+        if (targetCol && isCompletedColumn(targetCol)) {
+          showToast("Completed column must remain at the end.");
+        }
+        return;
+      }
+
+      setColumns(normalized);
       showToast("Column reordered!");
-      await persistColumns(updated);
+      await persistColumns(normalized);
     } else {
       setDraggedColIdx(null);
       setDragOverColIdx(null);
@@ -189,10 +247,12 @@ export default function ProjectTaskBoardPage() {
   const [isAddColumnModalOpen, setIsAddColumnModalOpen] = useState(false);
   const [isBacklogModalOpen, setIsBacklogModalOpen] = useState(false);
   const [newColumnName, setNewColumnName] = useState("");
+
   const [columnError, setColumnError] = useState<string | null>(null);
 
   const handleOpenAddColumnModal = () => {
     setNewColumnName("");
+
     setColumnError(null);
     setIsAddColumnModalOpen(true);
   };
@@ -232,7 +292,15 @@ export default function ProjectTaskBoardPage() {
       isCustom: true,
     };
 
-    const updated = [...columns, newCol];
+    let updated: KanbanColumn[];
+    const doneIndex = columns.findIndex((c) => isCompletedColumn(c));
+    if (doneIndex !== -1) {
+      updated = [...columns];
+      updated.splice(doneIndex, 0, newCol);
+    } else {
+      updated = [...columns, newCol];
+    }
+    updated = ensureCompletedColumnLast(updated);
     setColumns(updated);
     setNewColumnName("");
     setColumnError(null);
@@ -264,33 +332,43 @@ export default function ProjectTaskBoardPage() {
     }
   };
 
-  const handleDeleteColumn = async (colToDelete: KanbanColumn) => {
-    // Move all tasks in the deleted column to backlog first
-    const tasksInColumn = (tasks || []).filter(
-      (t) => t.status === colToDelete.status,
-    );
-    for (const t of tasksInColumn) {
-      try {
-        await updateTask({
-          taskId: t.id,
-          input: { status: "backlog", projectId: t.projectId },
-        });
-      } catch {
-        // Ignore individual task move failures silently
+  const handleConfirmDeleteColumn = async () => {
+    if (!deletingColumn) return;
+    setIsDeletingColumn(true);
+    try {
+      const colToDelete = deletingColumn;
+      // Move all tasks in the deleted column to backlog first
+      const tasksInColumn = (tasks || []).filter(
+        (t) => t.status === colToDelete.status,
+      );
+      for (const t of tasksInColumn) {
+        try {
+          await updateTask({
+            taskId: t.id,
+            input: { status: "backlog", projectId: t.projectId },
+          });
+        } catch {
+          // Ignore individual task move failures silently
+        }
       }
+
+      const updated = columns.filter((c) => c.id !== colToDelete.id);
+      setColumns(updated);
+
+      const toastMsg =
+        tasksInColumn.length > 0
+          ? `Column ${colToDelete.label} deleted! ${tasksInColumn.length} task${tasksInColumn.length === 1 ? "" : "s"} moved to Backlog.`
+          : `Column ${colToDelete.label} deleted!`;
+      showToast(toastMsg);
+
+      // Persist updated column list to backend
+      await persistColumns(updated);
+      setDeletingColumn(null);
+    } catch (err: unknown) {
+      showToast((err as Error)?.message || "Failed to delete column.");
+    } finally {
+      setIsDeletingColumn(false);
     }
-
-    const updated = columns.filter((c) => c.id !== colToDelete.id);
-    setColumns(updated);
-
-    const toastMsg =
-      tasksInColumn.length > 0
-        ? `Column ${colToDelete.label} deleted! ${tasksInColumn.length} task${tasksInColumn.length === 1 ? "" : "s"} moved to Backlog.`
-        : `Column ${colToDelete.label} deleted!`;
-    showToast(toastMsg);
-
-    // Persist updated column list to backend
-    await persistColumns(updated);
   };
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -303,13 +381,13 @@ export default function ProjectTaskBoardPage() {
   });
 
   const handleClearFilters = () => {
-    setFilters({
+    setFilters((prev) => ({
       status: "all",
       priority: "all",
-      assigneeId: "all",
+      assigneeId: prev.assigneeId,
       dueDate: "",
       tag: "all",
-    });
+    }));
     setSearchQuery("");
   };
 
@@ -350,16 +428,10 @@ export default function ProjectTaskBoardPage() {
   };
 
   const handlePermanentDeleteTask = async (taskId: string) => {
-    if (
-      !window.confirm(
-        "Are you sure you want to permanently delete this task? This action cannot be undone.",
-      )
-    ) {
-      return;
-    }
     try {
       await permanentDeleteTask(taskId);
       showToast("Task permanently deleted.");
+      setPermanentDeletingTaskId(null);
     } catch (err: unknown) {
       showToast(
         (err as Error)?.message || "Failed to permanently delete task.",
@@ -367,11 +439,33 @@ export default function ProjectTaskBoardPage() {
     }
   };
 
+  const handleConfirmRemoveMember = async () => {
+    if (!currentProject || !removingMember) return;
+    setIsRemovingMember(true);
+    try {
+      const updatedMemberIds = (currentProject.memberIds || []).filter(
+        (id) => id !== removingMember.id,
+      );
+      await updateProject({
+        id: currentProject.id,
+        input: { memberIds: updatedMemberIds },
+      });
+      showToast(`${removingMember.name} removed from project.`);
+      setRemovingMember(null);
+    } catch (err: unknown) {
+      showToast(
+        (err as Error)?.message || "Failed to remove member from project.",
+      );
+    } finally {
+      setIsRemovingMember(false);
+    }
+  };
+
   const tasks = (rawTasks || []).filter((t) => {
     // 1. Tag Filter
     if (filters.tag && filters.tag !== "all") {
       const match = t.tags?.some(
-        (tag) => tag.toLowerCase() === filters.tag?.toLowerCase()
+        (tag) => tag.toLowerCase() === filters.tag?.toLowerCase(),
       );
       if (!match) return false;
     }
@@ -421,13 +515,13 @@ export default function ProjectTaskBoardPage() {
     const currentNorm = (task.status || "").toLowerCase();
     const targetNorm = (targetStatus || "").toLowerCase();
 
-    if (
-      currentNorm === "todo" &&
-      (targetNorm === "done" || targetNorm === "completed")
-    ) {
-      showToast(
-        "Task must be moved to In Progress before it can be completed.",
-      );
+    const transitionError = validateTaskStatusTransition(
+      task.status,
+      targetStatus,
+      columns,
+    );
+    if (transitionError) {
+      showToast(transitionError);
       return;
     }
 
@@ -503,6 +597,23 @@ export default function ProjectTaskBoardPage() {
   };
 
   useEffect(() => {
+    if (activeTab === "activity" && projectId) {
+      const cached = queryClient.getQueryData<ProjectActivity[]>([
+        "projectActivities",
+        projectId,
+      ]);
+      const hasPendingOptimistic = cached?.some((a) =>
+        String(a.id).startsWith("optimistic-"),
+      );
+      if (!hasPendingOptimistic) {
+        queryClient.invalidateQueries({
+          queryKey: ["projectActivities", projectId],
+        });
+      }
+    }
+  }, [activeTab, projectId, queryClient]);
+
+  useEffect(() => {
     if (!router.isReady) return;
     const tabParam = router.query.tab;
     if (
@@ -556,7 +667,7 @@ export default function ProjectTaskBoardPage() {
             onMobileMenuToggle={() => setIsMobileSidebarOpen(true)}
           />
 
-          <main className="flex-1 p-4 sm:p-6 md:p-8 overflow-y-auto">
+          <main className="flex-1 p-4 sm:p-6 md:p-8 overflow-y-auto overflow-x-hidden min-w-0">
             {/* Header */}
             <div className="mb-6">
               <button
@@ -764,7 +875,7 @@ export default function ProjectTaskBoardPage() {
               </div>
             </div>
 
-{/* Archived Project Alert Banner */}
+            {/* Archived Project Alert Banner */}
             {currentProject?.status === "archived" && (
               <div className="mb-6 rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
                 <div className="flex items-center gap-3">
@@ -774,7 +885,8 @@ export default function ProjectTaskBoardPage() {
                       Archived Project Workspace
                     </h4>
                     <p className="text-xs text-amber-900 mt-0.5">
-                      This project has been archived. All tasks and columns are read-only. Click Restore to reactivate.
+                      This project has been archived. All tasks and columns are
+                      read-only. Click Restore to reactivate.
                     </p>
                   </div>
                 </div>
@@ -787,7 +899,9 @@ export default function ProjectTaskBoardPage() {
                           id: projectId,
                           input: { status: "active" },
                         });
-                        showToast("Project successfully restored to active status!");
+                        showToast(
+                          "Project successfully restored to active status!",
+                        );
                       } catch {
                         showToast("Failed to restore project.");
                       }
@@ -800,11 +914,11 @@ export default function ProjectTaskBoardPage() {
               </div>
             )}
 
-                        {activeTab === "overview" ? (
+            {activeTab === "overview" ? (
               /* PROJECT OVERVIEW INFORMATION VIEW */
-              <div className="space-y-6">
+              <div className="space-y-6 min-w-0">
                 {/* Compact Project Information Header Card */}
-                <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm space-y-3">
+                <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm space-y-3 min-w-0 overflow-hidden">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center space-x-3">
                       <h2 className="text-lg font-bold text-gray-900">
@@ -843,10 +957,12 @@ export default function ProjectTaskBoardPage() {
                     </div>
                   </div>
 
-                  <p className="text-sm text-gray-600 leading-relaxed pt-1">
-                    {currentProject?.description ||
-                      "No project description provided."}
-                  </p>
+                  <div className="max-h-60 overflow-y-auto overflow-x-hidden pr-1 pt-1">
+                    <p className="text-sm text-gray-600 leading-relaxed whitespace-pre-wrap break-all break-words">
+                      {currentProject?.description ||
+                        "No project description provided."}
+                    </p>
+                  </div>
                 </div>
 
                 <div className="grid gap-6 md:grid-cols-2">
@@ -859,11 +975,12 @@ export default function ProjectTaskBoardPage() {
                     {/* Progress Bar */}
                     {(() => {
                       const total = projectTasks.length;
-                      const completed = projectTasks.filter(
-                        (t) => t.status === "done",
-                      ).length;
+                      const completed = projectTasks.filter((t) => {
+                        const s = (t.status || "").toLowerCase();
+                        return s === "done" || s === "completed";
+                      }).length;
                       const inProgress = projectTasks.filter(
-                        (t) => t.status === "in_progress",
+                        (t) => (t.status || "").toLowerCase() === "in_progress",
                       ).length;
                       const pct =
                         total > 0 ? Math.round((completed / total) * 100) : 0;
@@ -1022,10 +1139,112 @@ export default function ProjectTaskBoardPage() {
               </div>
             ) : activeTab === "members" ? (
               /* MEMBERS TAB VIEW */
-              <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm space-y-4">
-                <h2 className="text-lg font-bold text-gray-900">
-                  Project Team Members
-                </h2>
+              <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-gray-100 pb-4">
+                  <div>
+                    <h2 className="text-lg font-bold text-gray-900">
+                      Project Team Members
+                    </h2>
+                    <p className="text-xs text-gray-500">
+                      Manage team members assigned to collaborate on this
+                      project.
+                    </p>
+                  </div>
+
+                  {isAdmin && (
+                    <div className="flex items-center space-x-2">
+                      {(() => {
+                        const currentMemberIds =
+                          currentProject?.memberIds || [];
+                        const unassignedMembers = (members || []).filter(
+                          (m) => !currentMemberIds.includes(m.id),
+                        );
+
+                        const handleAddMemberToProject = async () => {
+                          if (!selectedAddMemberId || !currentProject) return;
+                          const targetMember = (members || []).find(
+                            (m) => m.id === selectedAddMemberId,
+                          );
+                          if (targetMember && !isMemberActive(targetMember)) {
+                            showToast(
+                              `Cannot add inactive member '${targetMember.name}' until they set their password.`,
+                            );
+                            return;
+                          }
+                          setIsAddingMember(true);
+                          try {
+                            const updatedMemberIds = [
+                              ...(currentProject.memberIds || []),
+                              selectedAddMemberId,
+                            ];
+                            await updateProject({
+                              id: currentProject.id,
+                              input: { memberIds: updatedMemberIds },
+                            });
+                            showToast("Member added to project successfully!");
+                            setSelectedAddMemberId("");
+                          } catch (err: unknown) {
+                            showToast(
+                              (err as Error)?.message ||
+                                "Failed to add member to project.",
+                            );
+                          } finally {
+                            setIsAddingMember(false);
+                          }
+                        };
+
+                        return (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              id="add-member-select"
+                              className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 shadow-xs focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 min-w-[200px]"
+                              value={selectedAddMemberId}
+                              onChange={(e) =>
+                                setSelectedAddMemberId(e.target.value)
+                              }
+                            >
+                              <option value="">
+                                -- Select Member to Add --
+                              </option>
+                              {unassignedMembers.length === 0 ? (
+                                <option value="" disabled>
+                                  All workspace members already assigned
+                                </option>
+                              ) : (
+                                unassignedMembers.map((m) => {
+                                  const active = isMemberActive(m);
+                                  return (
+                                    <option
+                                      key={m.id}
+                                      value={m.id}
+                                      disabled={!active}
+                                    >
+                                      {m.name} ({m.email})
+                                      {active
+                                        ? ""
+                                        : " — Inactive (Pending Activation)"}
+                                    </option>
+                                  );
+                                })
+                              )}
+                            </select>
+
+                            <button
+                              type="button"
+                              disabled={!selectedAddMemberId || isAddingMember}
+                              onClick={handleAddMemberToProject}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 text-xs font-semibold shadow-xs transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <span>+</span>
+                              {isAddingMember ? "Adding..." : "Add Member"}
+                            </button>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                   {(() => {
                     const assignedMembers = (members || []).filter((m) =>
@@ -1036,30 +1255,70 @@ export default function ProjectTaskBoardPage() {
                     );
                     if (assignedMembers.length === 0) {
                       return (
-                        <p className="text-xs text-gray-500 col-span-full">
+                        <div className="col-span-full py-8 text-center text-xs text-gray-400">
                           No team members assigned to this project yet.
-                        </p>
+                        </div>
                       );
                     }
                     return assignedMembers.map((member) => (
                       <div
                         key={member.id}
-                        className="flex items-center space-x-3 rounded-xl border border-gray-200 p-4 bg-gray-50/50"
+                        className="group flex items-center justify-between rounded-xl border border-gray-200 p-4 bg-gray-50/50 hover:bg-white hover:border-gray-300 transition shadow-xs"
                       >
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-900 font-bold text-white text-sm uppercase">
-                          {member.name.charAt(0)}
+                        <div className="flex items-center space-x-3 min-w-0">
+                          <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-slate-900 font-bold text-white text-sm uppercase">
+                            {member.name.charAt(0)}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-gray-900 truncate">
+                              {member.name}
+                            </p>
+                            <p className="text-xs text-gray-500 truncate">
+                              {member.email}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              <span className="inline-block rounded bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800 capitalize">
+                                {member.role}
+                              </span>
+                              {!isMemberActive(member) && (
+                                <span className="inline-block rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                        <div>
-                          <p className="text-sm font-bold text-gray-900">
-                            {member.name}
-                          </p>
-                          <p className="text-xs text-gray-500">
-                            {member.email}
-                          </p>
-                          <span className="inline-block mt-1 rounded bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800 capitalize">
-                            {member.role}
-                          </span>
-                        </div>
+
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            title="Remove member from project"
+                            onClick={() => {
+                              setRemovingMember({
+                                id: member.id,
+                                name: member.name,
+                              });
+                            }}
+                            className="text-gray-400 hover:text-red-600 transition p-1.5 rounded-md hover:bg-red-50 flex-shrink-0 cursor-pointer"
+                          >
+                            <svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              className="h-4 w-4"
+                              fill="none"
+                              viewBox="0 0 24 24"
+                              stroke="currentColor"
+                              aria-hidden="true"
+                            >
+                              <title>Remove Member</title>
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth={2}
+                                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                              />
+                            </svg>
+                          </button>
+                        )}
                       </div>
                     ));
                   })()}
@@ -1168,8 +1427,8 @@ export default function ProjectTaskBoardPage() {
               /* KANBAN BOARD VIEW */
               <>
                 {/* Task Filter & Search Bar */}
-                <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm mb-8 flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex flex-wrap items-center gap-3 text-sm flex-1">
+                <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm mb-8 flex flex-wrap items-center justify-between gap-4 max-w-full overflow-hidden">
+                  <div className="flex flex-wrap items-center gap-3 text-sm flex-1 min-w-0">
                     {/* Task Search Input */}
                     <div className="relative flex-1 min-w-[200px] max-w-xs">
                       <input
@@ -1202,7 +1461,7 @@ export default function ProjectTaskBoardPage() {
                     </span>
 
                     {/* Status Filter */}
-                    <div>
+                    <div className="min-w-0">
                       <select
                         value={filters.status || "all"}
                         onChange={(e) =>
@@ -1211,7 +1470,7 @@ export default function ProjectTaskBoardPage() {
                             status: e.target.value as TaskStatus | "all",
                           }))
                         }
-                        className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 outline-none focus:ring-2 focus:ring-blue-100 capitalize"
+                        className="max-w-[170px] truncate rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 outline-none focus:ring-2 focus:ring-blue-100 capitalize"
                       >
                         <option value="all">All Statuses</option>
                         {columns.map((col) => (
@@ -1223,7 +1482,7 @@ export default function ProjectTaskBoardPage() {
                     </div>
 
                     {/* Priority Filter */}
-                    <div>
+                    <div className="min-w-0">
                       <select
                         value={filters.priority || "all"}
                         onChange={(e) =>
@@ -1232,7 +1491,7 @@ export default function ProjectTaskBoardPage() {
                             priority: e.target.value as TaskPriority | "all",
                           }))
                         }
-                        className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 outline-none focus:ring-2 focus:ring-blue-100"
+                        className="max-w-[150px] truncate rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 outline-none focus:ring-2 focus:ring-blue-100"
                       >
                         <option value="all">All Priorities</option>
                         <option value="low">Low</option>
@@ -1242,7 +1501,7 @@ export default function ProjectTaskBoardPage() {
                     </div>
 
                     {/* Tag Filter */}
-                    <div>
+                    <div className="min-w-0">
                       <select
                         value={filters.tag || "all"}
                         onChange={(e) =>
@@ -1251,13 +1510,13 @@ export default function ProjectTaskBoardPage() {
                             tag: e.target.value,
                           }))
                         }
-                        className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 outline-none focus:ring-2 focus:ring-blue-100 capitalize"
+                        className="max-w-[160px] truncate rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 outline-none focus:ring-2 focus:ring-blue-100 capitalize"
                         title="Filter tasks by tag"
                       >
                         <option value="all">🏷️ All Tags</option>
                         {availableTags.map((t) => (
-                          <option key={t} value={t}>
-                            #{t}
+                          <option key={t} value={t} title={`#${t}`}>
+                            #{t.length > 18 ? `${t.slice(0, 15)}...` : t}
                           </option>
                         ))}
                       </select>
@@ -1296,7 +1555,6 @@ export default function ProjectTaskBoardPage() {
                   {(searchQuery ||
                     filters.status !== "all" ||
                     filters.priority !== "all" ||
-                    filters.assigneeId !== "all" ||
                     (filters.tag && filters.tag !== "all")) && (
                     <button
                       type="button"
@@ -1358,36 +1616,37 @@ export default function ProjectTaskBoardPage() {
                           {/* Column Header */}
                           <div className="flex justify-between items-center mb-4 px-1 pb-2 border-b border-gray-200/80">
                             <div className="flex items-center space-x-1.5">
-                      {isAdmin && (
-                                <button
-                                  type="button"
-                                  draggable
-                                  onDragStart={(e) =>
-                                    handleColumnDragStart(e, index)
-                                  }
-                                  onDragEnd={() => {
-                                    setDraggedColIdx(null);
-                                    setDragOverColIdx(null);
-                                  }}
-                                  className="cursor-grab active:cursor-grabbing p-1 -ml-1 text-gray-400 hover:text-gray-700 hover:bg-gray-200/60 rounded transition flex items-center bg-transparent border-none"
-                                  title="Drag to reorder column (Admin only)"
-                                  aria-label="Drag to reorder column"
-                                >
-                                  <svg
-                                    className="w-3.5 h-3.5"
-                                    viewBox="0 0 24 24"
-                                    fill="currentColor"
-                                    aria-hidden="true"
+                              {isAdmin &&
+                                !STANDARD_COLUMN_STATUSES.has(col.status) && (
+                                  <button
+                                    type="button"
+                                    draggable
+                                    onDragStart={(e) =>
+                                      handleColumnDragStart(e, index)
+                                    }
+                                    onDragEnd={() => {
+                                      setDraggedColIdx(null);
+                                      setDragOverColIdx(null);
+                                    }}
+                                    className="cursor-grab active:cursor-grabbing p-1 -ml-1 text-gray-400 hover:text-gray-700 hover:bg-gray-200/60 rounded transition flex items-center bg-transparent border-none"
+                                    title="Drag to reorder column (Admin only)"
+                                    aria-label="Drag to reorder column"
                                   >
-                                    <circle cx="8" cy="6" r="1.5" />
-                                    <circle cx="16" cy="6" r="1.5" />
-                                    <circle cx="8" cy="12" r="1.5" />
-                                    <circle cx="16" cy="12" r="1.5" />
-                                    <circle cx="8" cy="18" r="1.5" />
-                                    <circle cx="16" cy="18" r="1.5" />
-                                  </svg>
-                                </button>
-                              )}
+                                    <svg
+                                      className="w-3.5 h-3.5"
+                                      viewBox="0 0 24 24"
+                                      fill="currentColor"
+                                      aria-hidden="true"
+                                    >
+                                      <circle cx="8" cy="6" r="1.5" />
+                                      <circle cx="16" cy="6" r="1.5" />
+                                      <circle cx="8" cy="12" r="1.5" />
+                                      <circle cx="16" cy="12" r="1.5" />
+                                      <circle cx="8" cy="18" r="1.5" />
+                                      <circle cx="16" cy="18" r="1.5" />
+                                    </svg>
+                                  </button>
+                                )}
                               <span
                                 className={`px-2.5 py-1 rounded-md text-xs font-extrabold uppercase tracking-wider ${col.color}`}
                               >
@@ -1399,10 +1658,11 @@ export default function ProjectTaskBoardPage() {
                                 {columnTasks.length}
                               </span>
                               {isAdmin &&
-                                (col.isCustom || col.status !== "backlog") && (
+                                col.isCustom &&
+                                !STANDARD_COLUMN_STATUSES.has(col.status) && (
                                   <button
                                     type="button"
-                                    onClick={() => handleDeleteColumn(col)}
+                                    onClick={() => setDeletingColumn(col)}
                                     title="Delete column (moves tasks back to BACKLOG)"
                                     className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition"
                                   >
@@ -1488,7 +1748,8 @@ export default function ProjectTaskBoardPage() {
                                             filters.tag?.toLowerCase() ===
                                             tag.toLowerCase();
                                           return (
-                                            <span
+                                            <button
+                                              type="button"
                                               key={tag}
                                               onClick={(e) => {
                                                 e.stopPropagation();
@@ -1511,7 +1772,7 @@ export default function ProjectTaskBoardPage() {
                                               }
                                             >
                                               #{tag}
-                                            </span>
+                                            </button>
                                           );
                                         })}
                                       </div>
@@ -1607,7 +1868,7 @@ export default function ProjectTaskBoardPage() {
                                         </div>
 
                                         {/* Actions: Edit and Delete buttons */}
-                      {isAdmin && (
+                                        {isAdmin && (
                                           <div className="flex items-center space-x-1 shrink-0">
                                             <button
                                               type="button"
@@ -1683,6 +1944,10 @@ export default function ProjectTaskBoardPage() {
           isOpen={Boolean(viewingTask)}
           onClose={() => setViewingTask(null)}
           onEdit={(taskToEdit) => setEditingTask(taskToEdit)}
+          onAttachmentChange={(updatedTask) => {
+            setViewingTask(updatedTask);
+            queryClient.invalidateQueries({ queryKey: ["projectTasks"] });
+          }}
           onDelete={(taskToDelete) => setDeletingTask(taskToDelete)}
           onUpdateStatus={async (taskToUpdate, newStatus) => {
             await requestTaskStatusUpdate(taskToUpdate, newStatus);
@@ -1718,8 +1983,10 @@ export default function ProjectTaskBoardPage() {
               <h3 className="text-lg font-bold text-gray-900">Delete Task</h3>
               <p className="text-xs text-gray-600 leading-relaxed">
                 Are you sure you want to delete task{" "}
-                <strong className="text-gray-900">"{deletingTask?.title}"</strong>?
-                This action will move the task to archives or delete it.
+                <strong className="text-gray-900">
+                  "{deletingTask?.title}"
+                </strong>
+                ? This action will move the task to archives or delete it.
               </p>
               <div className="flex justify-end space-x-3 pt-2">
                 <button
@@ -1736,6 +2003,148 @@ export default function ProjectTaskBoardPage() {
                   className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 transition cursor-pointer"
                 >
                   {isDeletingTask ? "Deleting..." : "Delete Task"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Permanent Delete Confirmation Modal - Stacked z-[75] */}
+        {Boolean(permanentDeletingTaskId) && (
+          <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm animate-in fade-in duration-150">
+            <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl border border-gray-100 space-y-4">
+              <div className="flex items-center space-x-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-50 text-red-600 text-lg border border-red-200">
+                  🗑️
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-gray-900">
+                    Delete Forever
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    Irreversible task deletion
+                  </p>
+                </div>
+              </div>
+              <p className="text-xs text-gray-600 leading-relaxed">
+                Are you sure you want to permanently delete this task? This
+                action cannot be undone.
+              </p>
+              <div className="flex justify-end space-x-3 pt-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  disabled={isPermanentDeletingTask}
+                  onClick={() => setPermanentDeletingTaskId(null)}
+                  className="rounded-xl border border-gray-300 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isPermanentDeletingTask}
+                  onClick={() =>
+                    permanentDeletingTaskId &&
+                    handlePermanentDeleteTask(permanentDeletingTaskId)
+                  }
+                  className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 transition shadow-sm cursor-pointer"
+                >
+                  {isPermanentDeletingTask
+                    ? "Deleting..."
+                    : "Yes, Delete Forever"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Delete Kanban Column Confirmation Modal */}
+        {Boolean(deletingColumn) && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+            <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl border border-gray-100 space-y-4">
+              <div className="flex items-center space-x-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-600 text-lg border border-amber-200">
+                  ⚠️
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-gray-900">
+                    Delete Kanban Column
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    Remove custom workflow stage
+                  </p>
+                </div>
+              </div>
+              <p className="text-xs text-gray-600 leading-relaxed">
+                Are you sure you want to delete column{" "}
+                <strong className="text-gray-900">
+                  "{deletingColumn?.label}"
+                </strong>
+                ? Any tasks currently in this column will be automatically
+                preserved and moved back to the <strong>Backlog</strong>.
+              </p>
+              <div className="flex justify-end space-x-3 pt-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  disabled={isDeletingColumn}
+                  onClick={() => setDeletingColumn(null)}
+                  className="rounded-xl border border-gray-300 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingColumn}
+                  onClick={handleConfirmDeleteColumn}
+                  className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 transition shadow-sm cursor-pointer"
+                >
+                  {isDeletingColumn ? "Deleting..." : "Yes, Delete Column"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Remove Member from Project Confirmation Modal */}
+        {Boolean(removingMember) && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+            <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl border border-gray-100 space-y-4">
+              <div className="flex items-center space-x-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-50 text-red-600 text-lg border border-red-200">
+                  👤
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-gray-900">
+                    Remove Team Member
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    Remove collaborator from project
+                  </p>
+                </div>
+              </div>
+              <p className="text-xs text-gray-600 leading-relaxed">
+                Are you sure you want to remove{" "}
+                <strong className="text-gray-900">
+                  "{removingMember?.name}"
+                </strong>{" "}
+                from this project? They will no longer have access to this
+                board.
+              </p>
+              <div className="flex justify-end space-x-3 pt-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  disabled={isRemovingMember}
+                  onClick={() => setRemovingMember(null)}
+                  className="rounded-xl border border-gray-300 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isRemovingMember}
+                  onClick={handleConfirmRemoveMember}
+                  className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 transition shadow-sm cursor-pointer"
+                >
+                  {isRemovingMember ? "Removing..." : "Yes, Remove"}
                 </button>
               </div>
             </div>
@@ -1950,12 +2359,12 @@ export default function ProjectTaskBoardPage() {
                       key={bTask.id}
                       className="rounded-xl border border-gray-200 bg-amber-50/40 p-4 space-y-2 hover:border-amber-300 transition"
                     >
-                      <div className="flex justify-between items-start">
-                        <h4 className="text-sm font-bold text-gray-900">
+                      <div className="flex justify-between items-start gap-2">
+                        <h4 className="text-sm font-bold text-gray-900 break-all break-words min-w-0">
                           {bTask.title}
                         </h4>
                         <span
-                          className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md ${
+                          className={`shrink-0 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md ${
                             bTask.priority === "high"
                               ? "bg-red-100 text-red-700"
                               : bTask.priority === "medium"
@@ -1967,7 +2376,7 @@ export default function ProjectTaskBoardPage() {
                         </span>
                       </div>
                       {bTask.description && (
-                        <p className="text-xs text-gray-600 leading-relaxed">
+                        <p className="text-xs text-gray-600 leading-relaxed line-clamp-3 break-all break-words whitespace-pre-wrap">
                           {bTask.description}
                         </p>
                       )}
@@ -2035,11 +2444,13 @@ export default function ProjectTaskBoardPage() {
                       Archived Tasks (Trash)
                     </h3>
                     <span className="rounded-full bg-amber-100 border border-amber-200 px-2.5 py-0.5 text-xs font-bold text-amber-800">
-                      {archivedTasks.length} {archivedTasks.length === 1 ? "task" : "tasks"}
+                      {archivedTasks.length}{" "}
+                      {archivedTasks.length === 1 ? "task" : "tasks"}
                     </span>
                   </div>
                   <p className="text-xs text-gray-500 mt-1">
-                    Soft-deleted tasks are stored here safely. You can restore them to active Kanban columns or permanently delete them.
+                    Soft-deleted tasks are stored here safely. You can restore
+                    them to active Kanban columns or permanently delete them.
                   </p>
                 </div>
                 <button
@@ -2068,7 +2479,9 @@ export default function ProjectTaskBoardPage() {
                       fill="none"
                       stroke="currentColor"
                       viewBox="0 0 24 24"
+                      aria-hidden="true"
                     >
+                      <title>Search</title>
                       <path
                         strokeLinecap="round"
                         strokeLinejoin="round"
@@ -2112,7 +2525,7 @@ export default function ProjectTaskBoardPage() {
                             {aTask.title}
                           </h4>
                           {aTask.description && (
-                            <p className="text-xs text-gray-600 line-clamp-2 mt-0.5 leading-relaxed">
+                            <p className="text-xs text-gray-600 line-clamp-2 mt-0.5 leading-relaxed break-all break-words">
                               {aTask.description}
                             </p>
                           )}
@@ -2155,7 +2568,9 @@ export default function ProjectTaskBoardPage() {
                             <button
                               type="button"
                               disabled={isPermanentDeletingTask}
-                              onClick={() => handlePermanentDeleteTask(aTask.id)}
+                              onClick={() =>
+                                setPermanentDeletingTaskId(aTask.id)
+                              }
                               className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
                               title="Permanently remove from database"
                             >

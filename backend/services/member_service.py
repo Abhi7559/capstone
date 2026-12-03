@@ -99,6 +99,7 @@ class MemberService:
                     )
             updates["hashed_password"] = hash_password(update_data.new_password)
             updates["requires_password_change"] = False
+            updates["status"] = "active"
 
         updated_user = await user_dao.update_user(db, target_user, updates)
         return UserRead.model_validate(updated_user)

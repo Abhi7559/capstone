@@ -31,7 +31,19 @@ export const multiStepProjectSchema = z
       "completed",
       "archived",
     ]),
-    budget: z.string().optional(),
+    budget: z
+      .string()
+      .optional()
+      .refine(
+        (val) => {
+          if (!val || val.trim() === "") return true;
+          const num = Number(val);
+          return !Number.isNaN(num) && Number.isFinite(num) && num >= 0;
+        },
+        {
+          message: "Estimation points must be a positive number (0 or greater)",
+        },
+      ),
     category: z.enum([
       "Engineering",
       "Product Design",

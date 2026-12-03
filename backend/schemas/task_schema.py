@@ -8,10 +8,26 @@ import uuid
 from datetime import date, datetime
 from enum import Enum
 from typing import List, Optional
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from schemas.base import CamelCaseModel
 from schemas.project_schema import PaginationMeta
+
+MAX_TAGS_PER_TASK = 10
+MAX_TAG_LENGTH = 15
+
+
+def _validate_task_tags(tags: List[str]) -> List[str]:
+    """Normalize and enforce tag count and per-tag length limits."""
+    cleaned = [t.strip() for t in tags if isinstance(t, str) and t.strip()]
+    if len(cleaned) > MAX_TAGS_PER_TASK:
+        raise ValueError(f"A task can have at most {MAX_TAGS_PER_TASK} tags.")
+    for tag in cleaned:
+        if len(tag) > MAX_TAG_LENGTH:
+            raise ValueError(
+                f"Tag '{tag[:15]}...' exceeds the maximum length of {MAX_TAG_LENGTH} characters."
+            )
+    return cleaned
 
 
 class TaskStatus(str, Enum):
@@ -52,6 +68,7 @@ class TaskCreate(TaskBase):
     priority: TaskPriority = Field(default=TaskPriority.MEDIUM)
     status: str = Field(default="todo")
     assignee_id: Optional[uuid.UUID] = Field(default=None)
+    start_date: Optional[date] = Field(default=None)
     due_date: Optional[date] = Field(default=None)
     tags: List[str] = Field(default_factory=list)
 
@@ -62,12 +79,23 @@ class TaskCreate(TaskBase):
             return None
         return v
 
-    @field_validator("due_date", mode="before")
+    @field_validator("start_date", "due_date", mode="before")
     @classmethod
-    def normalize_due_date(cls, v):
+    def normalize_dates(cls, v):
         if not v or str(v).strip() in ("", "null", "undefined", "none", "None"):
             return None
         return v
+
+    @model_validator(mode="after")
+    def validate_dates(self) -> "TaskCreate":
+        if self.start_date and self.due_date and self.due_date < self.start_date:
+            raise ValueError("dueDate must be greater than or equal to startDate")
+        return self
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags_limits(cls, v: List[str]) -> List[str]:
+        return _validate_task_tags(v)
 
     @field_validator("title", mode="before")
     @classmethod
@@ -130,6 +158,7 @@ class TaskUpdate(TaskBase):
     priority: Optional[TaskPriority] = Field(default=None)
     status: Optional[str] = Field(default=None)
     assignee_id: Optional[uuid.UUID] = Field(default=None)
+    start_date: Optional[date] = Field(default=None)
     due_date: Optional[date] = Field(default=None)
     tags: Optional[List[str]] = Field(default=None)
 
@@ -140,12 +169,25 @@ class TaskUpdate(TaskBase):
             return None
         return v
 
-    @field_validator("due_date", mode="before")
+    @field_validator("start_date", "due_date", mode="before")
     @classmethod
-    def normalize_due_date(cls, v):
+    def normalize_dates(cls, v):
         if not v or str(v).strip() in ("", "null", "undefined", "none", "None"):
             return None
         return v
+
+    @model_validator(mode="after")
+    def validate_dates(self) -> "TaskUpdate":
+        if self.start_date and self.due_date and self.due_date < self.start_date:
+            raise ValueError("dueDate must be greater than or equal to startDate")
+        return self
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags_limits(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return v
+        return _validate_task_tags(v)
 
     @field_validator("title", mode="before")
     @classmethod
@@ -209,8 +251,11 @@ class TaskOut(TaskBase):
     priority: TaskPriority
     status: str
     assignee_id: Optional[uuid.UUID] = None
+    start_date: Optional[date] = None
     due_date: date
     tags: List[str] = Field(default_factory=list)
+    attachment_key: Optional[str] = Field(default=None, description="S3 storage key for attachment")
+    attachment_name: Optional[str] = Field(default=None, description="Original filename of attachment")
     is_deleted: bool = Field(default=False, description="Soft-delete flag")
     created_at: datetime
     updated_at: datetime

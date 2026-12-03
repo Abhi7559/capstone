@@ -1,5 +1,5 @@
 export type UserRole = "admin" | "member";
-export type MemberStatus = "active" | "invited";
+export type MemberStatus = "active" | "invited" | "inactive";
 
 export interface User {
   id: string; // UUID string

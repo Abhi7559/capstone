@@ -19,7 +19,10 @@ export interface StatusDistributionItem {
 }
 
 export interface AssigneeDistributionItem {
+  assigneeId?: string;
+  assignee_id?: string;
   assignee: string;
+  email?: string;
   name?: string;
   count?: number;
   tasksCount?: number;
@@ -161,14 +164,34 @@ export function useAnalyticsData(selectedProjectId?: string) {
         color: item.color || DEFAULT_STATUS_COLORS[item.name] || "#64748b",
       }));
 
-      tasksByAssignee = rawAssignees.map((item) => ({
-        name:
-          item.name ||
-          item.assignee?.split(" ")[0] ||
-          item.assignee ||
-          "Unassigned",
-        tasksCount: item.tasksCount ?? item.tasks_count ?? item.count ?? 0,
-      }));
+      const labelCounts: Record<string, number> = {};
+      for (const item of rawAssignees) {
+        const label = (item.name || item.assignee || "Unassigned").trim();
+        labelCounts[label] = (labelCounts[label] || 0) + 1;
+      }
+
+      const seenLabels: Record<string, number> = {};
+      tasksByAssignee = rawAssignees.map((item, idx) => {
+        const fullName = (item.assignee || item.name || "Unassigned").trim();
+        let displayName = (item.name || item.assignee || "Unassigned").trim();
+        if (labelCounts[displayName] > 1) {
+          seenLabels[displayName] = (seenLabels[displayName] || 0) + 1;
+          if (item.email && !displayName.includes("(")) {
+            displayName = `${displayName} (${item.email.split("@")[0].slice(0, 8)})`;
+          } else if (!displayName.includes(`(${seenLabels[displayName]})`)) {
+            displayName = `${displayName} (${seenLabels[displayName]})`;
+          }
+        }
+        const uniqueId =
+          item.assigneeId || item.assignee_id || `${displayName}__${idx}`;
+        return {
+          chartKey: String(uniqueId),
+          name: displayName,
+          fullName,
+          email: item.email,
+          tasksCount: item.tasksCount ?? item.tasks_count ?? item.count ?? 0,
+        };
+      });
 
       completionTrend = rawTrends.map((item) => ({
         date: formatTrendDate(item.date),

@@ -17,6 +17,13 @@ COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1
 
+# Step 1: Pre-deployment Environment & Backend Health Gate
+RUN node scripts/pre-deployment.js
+
+# Step 2: Frontend Test Suite Gate (a failing test halts Docker build)
+RUN npm test
+
+# Step 3: Next.js Production Build (only executes if gates pass)
 RUN npm run build
 
 # Production Runner stage
@@ -33,6 +40,12 @@ COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/data ./data
+COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
+COPY --from=builder --chown=nextjs:nodejs /app/tests ./tests
+COPY --from=builder --chown=nextjs:nodejs /app/package.json ./package.json
+COPY --from=builder --chown=nextjs:nodejs /app/next.config.* ./
+COPY --from=builder --chown=nextjs:nodejs /app/node_modules ./node_modules
+COPY --from=builder --chown=nextjs:nodejs /app/startup.sh ./startup.sh
 
 USER nextjs
 
@@ -41,4 +54,7 @@ EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 
+ENTRYPOINT ["./startup.sh"]
 CMD ["node", "server.js"]
+
+

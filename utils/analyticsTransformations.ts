@@ -8,7 +8,10 @@ export interface StatusChartData {
 }
 
 export interface AssigneeWorkloadData {
+  chartKey: string;
   name: string;
+  fullName?: string;
+  email?: string;
   tasksCount: number;
 }
 
@@ -76,10 +79,26 @@ export function transformTasksByAssignee(
     }
   }
 
-  return members.map((m) => ({
-    name: m.name.split(" ")[0] || m.name,
-    tasksCount: map[m.id] || 0,
-  }));
+  const nameCounts: Record<string, number> = {};
+  for (const m of members) {
+    const trimmed = (m.name || "Unassigned").trim();
+    nameCounts[trimmed] = (nameCounts[trimmed] || 0) + 1;
+  }
+
+  return members.map((m) => {
+    const fullName = (m.name || "Unassigned").trim();
+    let displayName = fullName;
+    if (nameCounts[fullName] > 1 && m.email) {
+      displayName = `${fullName} (${m.email.split("@")[0].slice(0, 8)})`;
+    }
+    return {
+      chartKey: m.id,
+      name: displayName,
+      fullName,
+      email: m.email,
+      tasksCount: map[m.id] || 0,
+    };
+  });
 }
 
 /**

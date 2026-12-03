@@ -125,12 +125,14 @@ class MockRedis:
     async def exists(self, key: str) -> int:
         return 1 if key in self.store else 0
 
-    async def delete(self, key: str):
-        if key in self.store:
-            del self.store[key]
-            self.ttls.pop(key, None)
-            return 1
-        return 0
+    async def delete(self, *keys: str):
+        count = 0
+        for key in keys:
+            if key in self.store:
+                del self.store[key]
+                self.ttls.pop(key, None)
+                count += 1
+        return count
 
     async def keys(self, pattern: str = "*"):
         import fnmatch

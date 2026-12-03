@@ -200,3 +200,73 @@ def test_task_orm_serialization():
     assert task_out.status == TaskStatus.IN_PROGRESS
     assert task_out.priority == TaskPriority.MEDIUM
     assert task_out.assignee_id is None
+
+
+def test_task_create_accepts_start_date_and_valid_due_date():
+    """TaskCreate accepts startDate alongside dueDate >= startDate."""
+    payload = {
+        "projectId": str(uuid.uuid4()),
+        "title": "Scheduled task",
+        "description": "Has start and due dates",
+        "startDate": "2026-12-10",
+        "dueDate": "2026-12-15",
+    }
+    task = TaskCreate.model_validate(payload)
+    assert task.start_date == date(2026, 12, 10)
+    assert task.due_date == date(2026, 12, 15)
+
+
+def test_task_create_rejects_due_date_before_start_date():
+    """TaskCreate rejects dueDate earlier than startDate."""
+    payload = {
+        "projectId": str(uuid.uuid4()),
+        "title": "Invalid schedule",
+        "description": "Due before start",
+        "startDate": "2026-12-15",
+        "dueDate": "2026-12-10",
+    }
+    with pytest.raises(ValidationError):
+        TaskCreate.model_validate(payload)
+
+
+def test_task_update_rejects_due_date_before_start_date():
+    """TaskUpdate rejects dueDate earlier than startDate when both provided."""
+    with pytest.raises(ValidationError):
+        TaskUpdate.model_validate(
+            {
+                "startDate": "2026-12-20",
+                "dueDate": "2026-12-10",
+            }
+        )
+
+
+def test_task_create_rejects_more_than_10_tags():
+    """TaskCreate rejects payloads with more than 10 tags."""
+    payload = {
+        "projectId": str(uuid.uuid4()),
+        "title": "Too many tags",
+        "description": "Tag count validation",
+        "tags": [f"tag{i}" for i in range(11)],
+    }
+    with pytest.raises(ValidationError):
+        TaskCreate.model_validate(payload)
+
+
+def test_task_create_rejects_tag_exceeding_max_length():
+    """TaskCreate rejects tags exceeding 15 characters."""
+    payload = {
+        "projectId": str(uuid.uuid4()),
+        "title": "Long tag",
+        "description": "Tag length validation",
+        "tags": ["a" * 16],
+    }
+    with pytest.raises(ValidationError):
+        TaskCreate.model_validate(payload)
+
+
+def test_task_update_rejects_excessive_tags():
+    """TaskUpdate rejects >10 tags or tags >15 characters."""
+    with pytest.raises(ValidationError):
+        TaskUpdate.model_validate({"tags": [f"t{i}" for i in range(11)]})
+    with pytest.raises(ValidationError):
+        TaskUpdate.model_validate({"tags": ["x" * 16]})

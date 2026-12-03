@@ -4,10 +4,8 @@ services:
     image: postgres:16-alpine
     container_name: teamhub_postgres
     restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: ${POSTGRES_DB:-postgres_db}
+    env_file:
+      - ./backend/.env
     ports:
       - "${POSTGRES_PORT:-5433}:5432"
     volumes:
@@ -33,41 +31,42 @@ services:
       retries: 5
       start_period: 3s
 
-  # 3. FastAPI Backend
+  # 3. Floci Local AWS Emulator (S3, Secrets Manager, SQS)
+  floci:
+    image: floci/floci:latest
+    container_name: teamhub_floci
+    restart: unless-stopped
+    ports:
+      - "4566:4566"
+    environment:
+      - FLOCI_STORAGE_MODE=persistent
+      - FLOCI_STORAGE_PERSISTENT_PATH=/app/data
+      - FLOCI_HOSTNAME=floci
+      - PERSISTENCE=1
+    volumes:
+      - floci_data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  # 4. FastAPI Backend
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: teamhub_backend
     restart: unless-stopped
+    env_file:
+      - ./backend/.env
     ports:
       - "8000:8000"
-    environment:
-      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-postgres_db}
-      - REDIS_URL=redis://redis:6379/0
-      - ENVIRONMENT=development
-      - DEBUG=True
-      - PORT=8000
-      - HOST=0.0.0.0
-      - API_V1_PREFIX=/task_management/api/v1
-      - SECRET_KEY=${SECRET_KEY:-development-secret-key-32-chars-long-teamhub}
-      - ACCESS_TOKEN_EXPIRE_MINUTES=30
-      - REFRESH_TOKEN_EXPIRE_DAYS=7
-      - CORS_ORIGINS=["http://localhost:3000","http://localhost:3001"]
-      - FRONTEND_URL=http://localhost:3000
-      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
-      - SMTP_PORT=${SMTP_PORT:-587}
-      - SMTP_USER=${SMTP_USER:-abhishekbganeshwadi@gmail.com}
-      - SMTP_PASSWORD=${SMTP_PASSWORD:-csxb ilgm dnqx kgud}
-      - SMTP_FROM_EMAIL=${SMTP_FROM_EMAIL:-abhishekbganeshwadi@gmail.com}
-      - EMAILS_FROM_NAME=Team Hub
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      floci:
+        condition: service_started
 
-  # 4. Next.js Frontend
+  # 5. Next.js Frontend
   frontend:
     build:
       context: .
@@ -76,15 +75,42 @@ services:
     restart: unless-stopped
     ports:
       - "3000:3000"
+    env_file:
+      - .env.local
     environment:
       - NODE_ENV=production
       - PORT=3000
-      - NEXT_PUBLIC_API_URL=http://localhost:8000/task_management/api/v1
-      - NEXTAUTH_URL=http://localhost:3000
+      - AWS_SECRETS_ENDPOINT_URL=http://floci:4566
+      - AWS_ENDPOINT_URL=http://floci:4566
       - BACKEND_API_URL=http://backend:8000
     depends_on:
       - backend
+      - floci
+
+  # 6. Standalone SQS Worker (Event Consumer)
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: teamhub_worker
+    restart: unless-stopped
+    command: ["uv", "run", "python", "worker.py"]
+    env_file:
+      - ./backend/.env
+    environment:
+      - PYTHONUNBUFFERED=1
+      - AWS_ENDPOINT_URL=http://floci:4566
+      - SQS_ENDPOINT_URL=http://floci:4566
+    depends_on:
+      postgres:
+        condition: service_healthy
+      floci:
+        condition: service_started
+      backend:
+        condition: service_started
 
 volumes:
   postgres_data:
+    driver: local
+  floci_data:
     driver: local

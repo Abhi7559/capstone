@@ -20,8 +20,10 @@ class StatusDistributionItem(CamelCaseModel):
 class AssigneeDistributionItem(CamelCaseModel):
     """Task count per assignee for Recharts Bar Chart."""
 
+    assignee_id: Optional[str] = None  # Unique user UUID (None if unassigned)
     assignee: str  # Assignee display name
-    name: Optional[str] = None  # Compatible alias for frontend recharts dataKey="name"
+    email: Optional[str] = None  # Optional email for disambiguating duplicate names
+    name: Optional[str] = None  # Compatible alias for frontend recharts XAxis label
     count: int  # Task count
     tasks_count: Optional[int] = None  # Compatible alias for frontend dataKey="tasksCount"
 

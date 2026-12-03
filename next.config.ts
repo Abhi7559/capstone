@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import withBundleAnalyzer from "@next/bundle-analyzer";
 
 const DEFAULT_PRODUCTION_BACKEND = "https://teamhub-backend-p5a1.onrender.com";
 
@@ -19,13 +20,18 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   output: process.env.VERCEL ? undefined : "standalone",
   async rewrites() {
-    let raw = cleanBackendUrl(
-      process.env.NEXT_PUBLIC_BACKEND_URL || process.env.BACKEND_API_URL,
-    );
-    if (raw.includes("localhost:8000")) {
-      raw = "";
+    let backendUrl =
+      process.env.BACKEND_API_URL ||
+      process.env.NEXT_PUBLIC_BACKEND_URL;
+
+    // In Vercel or cloud production, default to Render live backend
+    if (!backendUrl) {
+      backendUrl = process.env.VERCEL
+        ? DEFAULT_PRODUCTION_BACKEND
+        : "http://127.0.0.1:8000";
     }
-    let backendUrl = raw || DEFAULT_PRODUCTION_BACKEND;
+
+    backendUrl = cleanBackendUrl(backendUrl) || (process.env.VERCEL ? DEFAULT_PRODUCTION_BACKEND : "http://127.0.0.1:8000");
 
     if (
       !backendUrl.startsWith("http://") &&
@@ -64,4 +70,8 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+const bundleAnalyzer = withBundleAnalyzer({
+  enabled: process.env.ANALYZE === "true",
+});
+
+export default bundleAnalyzer(nextConfig);

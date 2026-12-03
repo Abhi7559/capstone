@@ -100,7 +100,9 @@ export default function LoginPage() {
       } catch {
         // ignore
       }
-      setLoginValue("email", rawEmail.trim().toLowerCase(), { shouldValidate: true });
+      setLoginValue("email", rawEmail.trim().toLowerCase(), {
+        shouldValidate: true,
+      });
     }
   }, [router.isReady, router.query.email, setLoginValue]);
 

@@ -46,10 +46,10 @@ uv run uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ---
 
 ## 🐳 Running with Docker
-From the project root directory, the container entrypoint script (`entrypoint.sh`) **automatically executes both database migrations and initial admin user seeding**:
+From the project root directory, the backend container runs `startup.sh`. It checks required environment variables, verifies PostgreSQL with `SELECT 1`, verifies Redis with `PING`, checks AWS Secrets Manager and the configured S3 bucket, runs the backend pytest suite, applies migrations, seeds the initial administrator, and starts Uvicorn. Any failed check or test stops startup:
 
 ```bash
-docker compose up
+docker compose up --build
 ```
 
 ---

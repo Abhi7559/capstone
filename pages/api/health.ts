@@ -1,26 +1,41 @@
 import type { NextApiRequest, NextApiResponse } from "next";
+import { getFrontendSecrets } from "@/lib/secrets.server";
 
-export type HealthResponse = {
-  name: string;
-  version: string;
-  status: string;
+type HealthCheckResponse = {
+  status: "healthy" | "degraded";
   timestamp: string;
-  uptime: number;
+  secretsManager: {
+    status: "connected" | "cached" | "unreachable";
+    secretId: string;
+  };
 };
 
-export default function handler(
-  req: NextApiRequest,
-  res: NextApiResponse<HealthResponse | { message: string }>,
+/**
+ * Server-only diagnostic endpoint.
+ * Demonstrates safe server-side Secrets Manager integration without exposing secret values.
+ */
+export default async function handler(
+  _req: NextApiRequest,
+  res: NextApiResponse<HealthCheckResponse>,
 ) {
-  if (req.method !== "GET") {
-    return res.status(405).json({ message: "Method not allowed" });
+  const secretId = process.env.AWS_SECRET_ID || "team-hub/frontend";
+  let secretsStatus: "connected" | "cached" | "unreachable" = "connected";
+
+  try {
+    const secrets = await getFrontendSecrets();
+    if (secrets && (secrets.JWT_SECRET || secrets.NEXTAUTH_SECRET)) {
+      secretsStatus = "connected";
+    }
+  } catch {
+    secretsStatus = "unreachable";
   }
 
   return res.status(200).json({
-    name: "capstone-project",
-    version: "0.1.0",
-    status: "healthy",
+    status: secretsStatus === "connected" ? "healthy" : "degraded",
     timestamp: new Date().toISOString(),
-    uptime: process.uptime(),
+    secretsManager: {
+      status: secretsStatus,
+      secretId,
+    },
   });
 }

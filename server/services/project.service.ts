@@ -141,7 +141,9 @@ export const projectServiceServer = {
       throw new Error("Project not found");
     }
     if ((existing.status || "").toLowerCase() === "active") {
-      throw new Error("Cannot delete an active project. Please archive or change its status before deleting.");
+      throw new Error(
+        "Cannot delete an active project. Please archive or change its status before deleting.",
+      );
     }
     projectRepository.delete(id);
   },
