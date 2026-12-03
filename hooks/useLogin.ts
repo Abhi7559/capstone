@@ -1,10 +1,25 @@
 import { useMutation } from "@tanstack/react-query";
-import { useRouter } from "next/router";
 import { signIn } from "next-auth/react";
 import type { LoginCredentials } from "@/schemas/auth.schema";
 import { useAuthStore } from "@/store/useAuthStore";
 import type { User } from "@/types/auth";
 import { apiEndpoint, getAuthHeaders } from "@/utils/apiConfig";
+
+function isNetworkFallbackError(
+  directUrl: string,
+  fallbackPath: string,
+  err: unknown,
+): boolean {
+  if (directUrl === fallbackPath || !(err instanceof Error)) {
+    return false;
+  }
+  return (
+    err.name === "TypeError" ||
+    err.message.includes("fetch") ||
+    err.message.includes("Failed") ||
+    err.message.includes("NetworkError")
+  );
+}
 
 async function loginRequest(credentials: LoginCredentials): Promise<User> {
   const directUrl = apiEndpoint("/auth/login");
@@ -62,14 +77,9 @@ async function loginRequest(credentials: LoginCredentials): Promise<User> {
       user.refreshToken = data.refreshToken;
     }
     return user;
-  } catch (err: any) {
+  } catch (err: unknown) {
     // If direct fetch fails (network error, CORS block, or invalid URL), fallback to Next.js API route proxy
-    if (
-      directUrl !== "/api/auth/login" &&
-      (err.name === "TypeError" ||
-        err.message?.includes("fetch") ||
-        err.message?.includes("Failed"))
-    ) {
+    if (isNetworkFallbackError(directUrl, "/api/auth/login", err)) {
       const fallbackRes = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -92,7 +102,6 @@ async function loginRequest(credentials: LoginCredentials): Promise<User> {
 }
 
 export function useLogin() {
-  const router = useRouter();
   const setLogin = useAuthStore((state) => state.login);
 
   const mutation = useMutation({
@@ -109,6 +118,7 @@ export function useLogin() {
     onSuccess: (user) => {
       setLogin(user);
       if (typeof document !== "undefined") {
+        // biome-ignore lint/suspicious/noDocumentCookie: sync auth_token cookie for SSR middleware compatibility
         document.cookie = `auth_token=${encodeURIComponent(user.token || "active")}; path=/; max-age=604800; SameSite=Lax`;
       }
       if (!user.requiresPasswordChange) {
@@ -148,26 +158,23 @@ async function changePasswordRequest(data: {
 
     if (!response.ok) {
       const err = await response.json().catch(() => ({}));
+      const detailMessage = Array.isArray(err.detail)
+        ? err.detail
+            .map((d: { msg?: string }) => d.msg || "")
+            .filter(Boolean)
+            .join(", ")
+        : typeof err.detail === "string"
+          ? err.detail
+          : null;
       const message =
-        err.detail ||
-        err.message ||
-        (Array.isArray(err.detail)
-          ? err.detail.map((d: any) => d.msg).join(", ")
-          : null) ||
-        "Failed to update password";
+        detailMessage || err.message || "Failed to update password";
       throw new Error(message);
     }
 
     const resData = await response.json();
     return resData.user || resData;
-  } catch (err: any) {
-    if (
-      directUrl !== "/api/auth/change-password" &&
-      (err.name === "TypeError" ||
-        err.message?.includes("fetch") ||
-        err.message?.includes("Failed to fetch") ||
-        err.message?.includes("NetworkError"))
-    ) {
+  } catch (err: unknown) {
+    if (isNetworkFallbackError(directUrl, "/api/auth/change-password", err)) {
       const fallbackRes = await fetch("/api/auth/change-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
