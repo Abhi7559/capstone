@@ -54,6 +54,31 @@ export default function ArchivesPage() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const isSoftDeletedOrArchived = (item: {
+    isDeleted?: boolean;
+    is_deleted?: boolean;
+    status?: string;
+  }) =>
+    item.isDeleted === true ||
+    item.is_deleted === true ||
+    item.status === "archived";
+
+  const getErrorMessage = (err: unknown, fallback: string) => {
+    if (err instanceof Error && err.message) {
+      return err.message;
+    }
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "message" in err &&
+      typeof (err as { message: unknown }).message === "string" &&
+      (err as { message: string }).message
+    ) {
+      return (err as { message: string }).message;
+    }
+    return fallback;
+  };
+
   // Show ONLY soft-deleted (trash) projects: must have isDeleted === true or status === 'archived'
   const archivedProjects: (Project & { isSoftDeleted?: boolean })[] = (() => {
     const list: (Project & { isSoftDeleted?: boolean })[] = [];
@@ -61,12 +86,7 @@ export default function ArchivesPage() {
 
     (deletedProjects || []).forEach((p) => {
       // Guard against old deployed backends that ignore deletedOnly: true
-      const isActuallyDeleted =
-        p.isDeleted === true ||
-        (p as any).is_deleted === true ||
-        p.status === "archived";
-
-      if (isActuallyDeleted && !seenIds.has(p.id)) {
+      if (isSoftDeletedOrArchived(p) && !seenIds.has(p.id)) {
         seenIds.add(p.id);
         list.push({ ...p, isSoftDeleted: true });
       }
@@ -81,12 +101,7 @@ export default function ArchivesPage() {
     const seenIds = new Set<string>();
 
     (deletedTasks || []).forEach((t) => {
-      const isActuallyDeleted =
-        t.isDeleted === true ||
-        (t as any).is_deleted === true ||
-        t.status === "archived";
-
-      if (isActuallyDeleted && !seenIds.has(t.id)) {
+      if (isSoftDeletedOrArchived(t) && !seenIds.has(t.id)) {
         seenIds.add(t.id);
         list.push(t);
       }
@@ -96,14 +111,14 @@ export default function ArchivesPage() {
   })();
 
   const getMemberInitials = (name?: string, email?: string) => {
-    if (name && name.trim()) {
+    if (name?.trim()) {
       const parts = name.trim().split(/\s+/);
       if (parts.length >= 2) {
         return (parts[0][0] + parts[1][0]).toUpperCase();
       }
       return name.slice(0, 2).toUpperCase();
     }
-    if (email && email.trim()) {
+    if (email?.trim()) {
       return email.slice(0, 2).toUpperCase();
     }
     return "??";
@@ -121,8 +136,8 @@ export default function ArchivesPage() {
       await restoreProject(project.id);
       showToast(`Project "${project.name}" restored successfully!`);
       setProjectToRestore(null);
-    } catch (err: any) {
-      showToast(err?.message || "Failed to restore project.");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Failed to restore project."));
     } finally {
       setRestoringId(null);
     }
@@ -134,8 +149,8 @@ export default function ArchivesPage() {
       await restoreTask(task.id);
       showToast(`Task "${task.title}" restored successfully!`);
       setTaskToRestore(null);
-    } catch (err: any) {
-      showToast(err?.message || "Failed to restore task.");
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, "Failed to restore task."));
     } finally {
       setRestoringId(null);
     }
